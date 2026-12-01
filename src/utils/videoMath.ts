@@ -1,4 +1,4 @@
-import type {QualityPreset} from '../types/video';
+import type {CrfPreset, OptimizationSettings, QualityPreset} from '../types/video';
 
 export function makeEven(n: number): number {
   const rounded = Math.round(n);
@@ -7,15 +7,16 @@ export function makeEven(n: number): number {
 
 /**
  * Computes exact even target dimensions preserving aspect ratio.
- * - `restore-hd`: cleanly upscales blurry/low-res clips (< 1080p) to 1080p HD or downscales > 1080p to 1080p.
- * - `wa-sweetspot`: uses crisp 1080p for shorter clips (<= 18s) or 720p for longer clips, upscaling < 720p clips cleanly to 720p.
- * - `original`, `720p`, `1080p`, `4k`: never upscales unnecessarily.
+ * - `original`: preserves exact pixel resolution (0 scaling alteration).
+ * - `wa-sweetspot`: keeps up to Full HD 1080p without throwing away detail (downscales >1080p e.g. 4K to 1080p so bitrate stays dense).
+ * - `restore-hd`: cleanly scales to 1080p for blurry/low-res restoration.
+ * - `1080p` / `720p` / `4k`: downscales cleanly without upscaling.
  */
 export function computeTargetDimensions(
   sourceW: number,
   sourceH: number,
   preset: QualityPreset,
-  durationSec = 15,
+  _durationSec = 15,
 ): {width: number; height: number; resized: boolean; downscaled: boolean; upscaled: boolean} {
   const safeW = makeEven(sourceW || 720);
   const safeH = makeEven(sourceH || 1280);
@@ -50,51 +51,7 @@ export function computeTargetDimensions(
     };
   }
 
-  if (preset === 'wa-sweetspot') {
-    // Shorter clips (<= 18s) stay super crisp at 1080p (~3.2 Mbps => ~7.5 MB);
-    // Longer clips (19-30s) or < 720p sources target clean 720p (~2.5-3.2 Mbps => <= 11 MB)
-    const prefer1080 = durationSec <= 18 && shortSide >= 900;
-    const maxShort = prefer1080 ? 1080 : 720;
-    const maxLong = prefer1080 ? 1920 : 1280;
-
-    if (shortSide < maxShort && longSide < maxLong) {
-      // Clean GPU upscale for low-res sources (< 720p) so WhatsApp receives crisp HD frames
-      const scaleFactor = Math.min(maxShort / shortSide, maxLong / longSide);
-      const nextW = makeEven(sourceW * scaleFactor);
-      const nextH = makeEven(sourceH * scaleFactor);
-      const changed = nextW !== safeW || nextH !== safeH;
-      return {
-        width: nextW,
-        height: nextH,
-        resized: changed,
-        downscaled: false,
-        upscaled: changed,
-      };
-    }
-
-    if (shortSide <= maxShort && longSide <= maxLong) {
-      return {
-        width: safeW,
-        height: safeH,
-        resized: false,
-        downscaled: false,
-        upscaled: false,
-      };
-    }
-
-    const scaleFactor = Math.min(maxShort / shortSide, maxLong / longSide);
-    const nextW = makeEven(sourceW * scaleFactor);
-    const nextH = makeEven(sourceH * scaleFactor);
-    const changed = nextW !== safeW || nextH !== safeH;
-    return {
-      width: nextW,
-      height: nextH,
-      resized: changed,
-      downscaled: changed,
-      upscaled: false,
-    };
-  }
-
+  // `wa-sweetspot` keeps native resolution up to 1080p (never degrades crisp 1080p -> 720p!)
   let maxShortSide = 1080;
   let maxLongSide = 1920;
 
@@ -106,7 +63,7 @@ export function computeTargetDimensions(
     maxLongSide = 3840;
   }
 
-  // Never upscale on standard presets
+  // Never upscale on compression/preservation presets
   if (shortSide <= maxShortSide && longSide <= maxLongSide) {
     return {
       width: safeW,
@@ -131,9 +88,28 @@ export function computeTargetDimensions(
 }
 
 /**
- * Computes crisp bitrate sweet spot so frames aren't pre-starved before WhatsApp upload,
- * while staying comfortably under WhatsApp's ~15 MB media ceiling.
+ * Computes optimal video bitrate (kbps) to fit comfortably under targetMb while maximizing quality.
  */
+export function computeBitrateForTargetSizeKbps(
+  targetMb: number,
+  durationSec: number,
+  audioKbps: number,
+  sourceBitrateBps?: number | null,
+): number {
+  const safeDuration = Math.max(durationSec || 15, 1);
+  // Reserve 4% for MP4 container atom overhead (moov/stbl)
+  const targetTotalKbits = targetMb * 0.96 * 1024 * 8;
+  const rawVideoKbps = Math.floor(targetTotalKbits / safeDuration - audioKbps);
+
+  // Never inflate bitrate drastically above clean source bitrate
+  const maxCeiling =
+    sourceBitrateBps && sourceBitrateBps > 0
+      ? Math.max(2500, Math.min(14000, Math.round(sourceBitrateBps / 1000)))
+      : 12000;
+
+  return Math.max(1200, Math.min(maxCeiling, rawVideoKbps));
+}
+
 export function computeWhatsAppSweetSpotKbps(
   durationSec: number,
   audioKbps: number,
@@ -141,14 +117,90 @@ export function computeWhatsAppSweetSpotKbps(
 ): number {
   const effectiveDuration = Math.min(Math.max(durationSec || 15, 3), 30);
   if (shortSide <= 720) {
-    // Target ~10.5 MB max budget -> 2.4 to 3.6 Mbps crisp 720p (prevents double-compression mud)
     const targetTotalKbits = 10.5 * 1024 * 8;
     const budgetVideoKbps = Math.floor(targetTotalKbits / effectiveDuration - audioKbps);
-    return Math.max(2200, Math.min(3600, budgetVideoKbps));
+    return Math.max(2200, Math.min(3800, budgetVideoKbps));
   }
 
-  // 1080p crisp target (~14.5 MB max budget -> 3.4 to 5.5 Mbps)
-  const targetTotalKbits = 14.5 * 1024 * 8;
+  const targetTotalKbits = 13.5 * 1024 * 8;
   const budgetVideoKbps = Math.floor(targetTotalKbits / effectiveDuration - audioKbps);
-  return Math.max(3400, Math.min(5500, budgetVideoKbps));
+  return Math.max(3200, Math.min(6000, budgetVideoKbps));
+}
+
+export function resolveCrfSpecs(
+  preset: CrfPreset,
+  shortSide: number,
+  codec: 'h264' | 'h265',
+): {
+  crfH264: number;
+  crfH265: number;
+  webcodecsQuality: number;
+  fallbackVideoKbps: number;
+} {
+  const scaleFactor = shortSide >= 2160 ? 2.1 : shortSide >= 1080 ? 1.0 : 0.62;
+  const hevcEfficiency = codec === 'h265' ? 0.68 : 1.0;
+
+  if (preset === 'lossless-visual') {
+    return {
+      crfH264: 17,
+      crfH265: 19,
+      webcodecsQuality: 0.9,
+      fallbackVideoKbps: Math.round(5200 * scaleFactor * hevcEfficiency),
+    };
+  }
+  if (preset === 'compact') {
+    return {
+      crfH264: 22,
+      crfH265: 24,
+      webcodecsQuality: 0.64,
+      fallbackVideoKbps: Math.round(2400 * scaleFactor * hevcEfficiency),
+    };
+  }
+  // 'balanced' -> visually indistinguishable on mobile screens
+  return {
+    crfH264: 19,
+    crfH265: 21,
+    webcodecsQuality: 0.78,
+    fallbackVideoKbps: Math.round(3500 * scaleFactor * hevcEfficiency),
+  };
+}
+
+export function estimateEncodedBitrateAndBytes(
+  settings: OptimizationSettings,
+  durationSec: number,
+  targetShortSide: number,
+  fps: number,
+  sourceBitrateBps?: number | null,
+): {videoKbps: number; audioKbps: number; estimatedBytes: number} {
+  const audioKbps = settings.audio === 'aac-128' ? 128 : 192;
+  let videoKbps = 3500;
+
+  if (settings.rateControl === 'target-size') {
+    videoKbps = computeBitrateForTargetSizeKbps(
+      settings.targetSizeMb,
+      durationSec,
+      audioKbps,
+      sourceBitrateBps,
+    );
+  } else if (settings.rateControl === 'crf') {
+    videoKbps = resolveCrfSpecs(settings.crfPreset, targetShortSide, settings.codec).fallbackVideoKbps;
+  } else {
+    if (settings.bitrate === 'wa-1200k') videoKbps = 1200;
+    else if (settings.bitrate === 'wa-2200k') videoKbps = 2200;
+    else if (settings.bitrate === 'wa-3200k') videoKbps = 3200;
+    else if (settings.bitrate === '6m') videoKbps = 6000;
+    else if (settings.bitrate === '8m') videoKbps = 8000;
+    else if (settings.bitrate === '12m') videoKbps = 12000;
+    else if (settings.bitrate === 'auto-hd') {
+      videoKbps = targetShortSide >= 1080 ? (fps >= 50 ? 9000 : 7500) : 4500;
+    } else {
+      videoKbps = computeWhatsAppSweetSpotKbps(durationSec, audioKbps, targetShortSide);
+    }
+  }
+
+  const totalKbps = videoKbps + audioKbps;
+  const estimatedBytes =
+    durationSec > 0 ? Math.round(((totalKbps * 1000) / 8) * durationSec) : 0;
+
+  return {videoKbps, audioKbps, estimatedBytes};
 }

@@ -121,16 +121,16 @@ export const GuideView: React.FC = () => {
         </div>
         <div className="space-y-3 text-sm text-slate-300 leading-relaxed">
           <p>
-            Tidak ada aplikasi, ekstensi, ataupun bot otomatis yang dapat memaksa server WhatsApp menonaktifkan kompresi Status sepenuhnya (bot tidak resmi juga melanggar aturan WhatsApp dan berisiko memblokir nomor Anda). Namun aplikasi ini memakai <strong>Restorasi GPU (Deblock + Contrast-Adaptive Sharpening)</strong> untuk memperbaiki video yang awalnya buram sebelum dikirim, lalu memaksimalkan ketajaman lewat dua jalur berikut:
+            Untuk mengecilkan ukuran file video kamera/iPhone (misalnya 50–150 MB) menjadi aman untuk Status WhatsApp tanpa mengubah tampilan gambar, gunakan mode <strong>Encoder &amp; Kompresi HD</strong> dengan <strong>Filter Gambar: Tanpa Filter</strong> dan <strong>Target Ukuran: 12 MB</strong> (atau <strong>CRF 17 Visually Lossless</strong>). Resolusi asli hingga 1080p serta warna aslinya tetap dipertahankan utuh.
           </p>
           <p>
-            <strong>1. Trik Chat HD &rarr; Teruskan ke Status (1080p Paling Tajam):</strong> Pilih preset <strong>Pulihkan Video Buram &rarr; Full HD 1080p</strong> (atau <strong>WA Status HD Tajam</strong>) lalu simpan ke Foto. Buka chat <strong>Pesan ke Diri Sendiri</strong> di WhatsApp, pilih video, aktifkan tombol <strong>HD</strong> di bagian atas, lalu kirim. Setelah terkirim, tahan video tersebut &rarr; pilih <strong>Teruskan (Forward) &rarr; Status Saya</strong>.
+            <strong>1. Remux MP4 (0% Re-Encode):</strong> Jika video iPhone (<span className="font-mono">.MOV</span>) sudah di bawah ~14 MB, pilih mode <strong>Remux MP4</strong> untuk mengemas ulang ke <span className="font-mono">.MP4</span> dalam hitungan detik tanpa menyentuh atau mengenkode ulang 1 piksel pun.
           </p>
           <p>
-            <strong>2. Upload Langsung ke Tab Status (2.2–3.2 Mbps · &le; 12 MB):</strong> Jika langsung upload ke tab Status, gunakan preset <strong>WA Status HD Optimal</strong> atau <strong>HD 720p</strong> dengan penajaman GPU aktif agar piksel sumber tetap padat dan tidak menjadi bubur saat dikompresi ulang oleh WhatsApp.
+            <strong>2. Trik Chat HD &rarr; Teruskan ke Status (1080p Paling Tajam):</strong> Simpan MP4 hasil encode ke <strong>Foto</strong>, kirim ke chat <strong>Pesan ke Diri Sendiri</strong> dengan tombol <strong>HD</strong> aktif, lalu tahan video &rarr; pilih <strong>Teruskan (Forward) &rarr; Status Saya</strong>.
           </p>
           <p className="text-xs text-slate-400">
-            Tips wajib iPhone: unggah lewat aplikasi WhatsApp utama dari <strong>Foto</strong> (bukan Share Sheet Safari) pada koneksi <strong>Wi-Fi yang stabil</strong>, matikan <strong>Mode Daya Rendah (Low Power Mode)</strong>, dan pastikan di <em>Pengaturan &gt; Foto</em> opsi <strong>Unduh &amp; Simpan File Asli</strong> aktif agar tidak mengunggah preview iCloud yang buram.
+            Tips wajib iPhone: unggah langsung dari aplikasi <strong>Foto</strong> di dalam WhatsApp pada koneksi <strong>Wi-Fi yang stabil</strong>, matikan <strong>Mode Daya Rendah (Low Power Mode)</strong>, dan pastikan di <em>Pengaturan &gt; Foto</em> opsi <strong>Unduh &amp; Simpan File Asli</strong> aktif.
           </p>
         </div>
       </section>

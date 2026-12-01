@@ -91,10 +91,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <BrandLogo compact />
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Persiapkan Video WhatsApp Status Tetap Tajam dan Jernih
+              Encoder Video Lokal &amp; Kompresi Status WA Tanpa Ubah Kualitas Gambar
             </h1>
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-              Analisis kualitas video secara instan, pertahankan file asli tanpa re-encoding, atau optimalkan ke profil H.264/AAC lokal di perangkat Anda tanpa mengunggah ke server mana pun.
+              Encode dan kompres ukuran video ke kontainer MP4 H.264/HEVC aman WhatsApp secara lokal di perangkat Anda, remux stream 0% loss, atau pertahankan file asli tanpa merusak warna maupun ketajaman gambar.
             </p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400 pt-1">
               <span className="inline-flex items-center gap-1.5">
@@ -318,7 +318,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   className="min-h-[48px] flex-1 px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <Sliders className="w-4 h-4 shrink-0" />
-                  <span>Optimasi HD (Smart Optimizer)</span>
+                  <span>Buka Video Encoder &amp; Kompresor</span>
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
                 <button

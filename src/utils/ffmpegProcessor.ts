@@ -1,16 +1,21 @@
 import {FFmpeg} from '@ffmpeg/ffmpeg';
 import {toBlobURL} from '@ffmpeg/util';
 import type {
-  EnhanceLevel,
   OptimizationResult,
   OptimizationSettings,
   VideoMetadata,
 } from '../types/video';
-import {computeTargetDimensions, computeWhatsAppSweetSpotKbps} from './videoMath';
+import {
+  computeBitrateForTargetSizeKbps,
+  computeTargetDimensions,
+  computeWhatsAppSweetSpotKbps,
+  resolveCrfSpecs,
+} from './videoMath';
 import {
   cancelWebCodecsConversion,
   isWebCodecsSupported,
   processVideoWithWebCodecs,
+  remuxVideoWithMediabunny,
 } from './webcodecsProcessor';
 
 export {computeTargetDimensions, computeWhatsAppSweetSpotKbps} from './videoMath';
@@ -102,10 +107,118 @@ export function resetFFmpegInstance(): void {
   loadPromise = null;
 }
 
-function buildOutputFilename(originalName: string): string {
+function buildOutputFilename(originalName: string, suffix = 'WA_HD'): string {
   const base = originalName.replace(/\.[^.]+$/, '') || 'wa-status-video';
   const safeBase = base.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
-  return `${safeBase}_WA_HD.mp4`;
+  return `${safeBase}_${suffix}.mp4`;
+}
+
+export async function remuxVideoWithFFmpeg(
+  sourceFile: File,
+  sourceMeta: VideoMetadata,
+  callbacks: {
+    onProgress: (percent: number) => void;
+    onStatus: (message: string) => void;
+  },
+): Promise<OptimizationResult> {
+  const startedAt = performance.now();
+  const ffmpeg = await getFFmpegInstance(callbacks.onStatus);
+
+  const ext = sourceFile.name.split('.').pop()?.toLowerCase() || 'mov';
+  const inputFileName = `remux_in_${Date.now()}.${ext}`;
+  const outputFileName = `remux_out_${Date.now()}.mp4`;
+
+  try {
+    callbacks.onStatus('Menyalin stream asli ke kontainer MP4 tanpa re-encoding...');
+    callbacks.onProgress(15);
+
+    const buffer = await sourceFile.arrayBuffer();
+    await ffmpeg.writeFile(inputFileName, new Uint8Array(buffer));
+
+    let exitCode = await ffmpeg.exec([
+      '-i',
+      inputFileName,
+      '-c',
+      'copy',
+      '-movflags',
+      '+faststart',
+      '-y',
+      outputFileName,
+    ]);
+
+    let audioNote = '';
+    if (exitCode !== 0) {
+      callbacks.onStatus('Menyalin video 100% utuh & menyesuaikan audio ke AAC MP4...');
+      exitCode = await ffmpeg.exec([
+        '-i',
+        inputFileName,
+        '-c:v',
+        'copy',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k',
+        '-movflags',
+        '+faststart',
+        '-y',
+        outputFileName,
+      ]);
+      audioNote = ' (audio dikonversi ke AAC agar kompatibel MP4)';
+    }
+
+    if (exitCode !== 0) {
+      throw new Error(
+        'Format codec video sumber tidak dapat di-remux langsung ke MP4. Gunakan Mode Kompresi & Encoding Video.',
+      );
+    }
+
+    callbacks.onProgress(92);
+    const outputData = await ffmpeg.readFile(outputFileName);
+    const bytes = outputData instanceof Uint8Array ? outputData : new Uint8Array();
+    if (bytes.byteLength === 0) {
+      throw new Error('Hasil remux MP4 kosong.');
+    }
+
+    const outCopy = new Uint8Array(bytes.byteLength);
+    outCopy.set(bytes);
+    const outFile = new File([outCopy.buffer], buildOutputFilename(sourceFile.name, 'REMUX_MP4'), {
+      type: 'video/mp4',
+      lastModified: Date.now(),
+    });
+    const previewUrl = URL.createObjectURL(outFile);
+    const estimatedBitrateBps =
+      sourceMeta.durationSec > 0
+        ? Math.round((outFile.size * 8) / sourceMeta.durationSec)
+        : null;
+
+    callbacks.onProgress(100);
+
+    return {
+      mode: 'remux',
+      file: outFile,
+      previewUrl,
+      sizeBytes: outFile.size,
+      width: sourceMeta.width,
+      height: sourceMeta.height,
+      durationSec: sourceMeta.durationSec,
+      estimatedBitrateBps,
+      codecUsed: `${sourceMeta.codecHint ?? 'H.264/HEVC'} (Stream Copy 0% Loss)`,
+      container: 'MP4',
+      processingTimeMs: Math.round(performance.now() - startedAt),
+      note: `Remux MP4 selesai tanpa re-encoding video: 100% piksel & kualitas gambar asli dipertahankan${audioNote}.`,
+    };
+  } finally {
+    try {
+      await ffmpeg.deleteFile(inputFileName);
+    } catch {
+      // Ignore cleanup error
+    }
+    try {
+      await ffmpeg.deleteFile(outputFileName);
+    } catch {
+      // Ignore cleanup error
+    }
+  }
 }
 
 export async function processVideoWithFFmpeg(
@@ -156,35 +269,27 @@ export async function processVideoWithFFmpeg(
 
     const audioKbps = settings.audio === 'aac-128' ? 128 : 192;
     const targetShortSide = Math.min(targetDims.width, targetDims.height);
-    const effectiveEnhance: EnhanceLevel =
-      settings.enhanceLevel !== 'off'
-        ? settings.enhanceLevel
-        : settings.lanczosSharpen
-          ? 'balanced'
-          : 'off';
 
     const buildArgs = (codec: 'h264' | 'h265'): string[] => {
       const args: string[] = ['-i', inputFileName];
       const filters: string[] = [];
 
-      // For blurry/blocky inputs, denoise compression squares before sharpening & scaling
-      if (effectiveEnhance === 'strong') {
+      // Only apply denoise/sharpen/contrast if explicitly enabled (default 'off' alters ZERO image characteristics)
+      if (settings.enhanceLevel === 'strong') {
         filters.push('hqdn3d=1.6:1.2:4:3');
       }
 
       if (targetDims.resized) {
         const scaleFlags =
-          effectiveEnhance !== 'off' || settings.lanczosSharpen ? 'lanczos' : 'bicubic';
+          settings.enhanceLevel !== 'off' || settings.lanczosSharpen ? 'lanczos' : 'bicubic';
         filters.push(`scale=${targetDims.width}:${targetDims.height}:flags=${scaleFlags}`);
       }
 
-      // Luma-only sharpening prevents chroma ringing while visibly sharpening blurry faces & text
-      if (effectiveEnhance === 'strong') {
+      if (settings.enhanceLevel === 'strong') {
         filters.push('unsharp=5:5:0.85:3:3:0.0');
         filters.push('eq=contrast=1.06:saturation=1.05');
-      } else if (effectiveEnhance === 'balanced') {
-        filters.push('unsharp=5:5:0.45:3:3:0.0');
-        filters.push('eq=contrast=1.03:saturation=1.03');
+      } else if (settings.enhanceLevel === 'balanced') {
+        filters.push('unsharp=5:5:0.35:3:3:0.0');
       }
 
       if (filters.length > 0) {
@@ -236,7 +341,27 @@ export async function processVideoWithFFmpeg(
         'bt709',
       );
 
-      if (settings.bitrate === 'wa-1200k') {
+      if (settings.rateControl === 'target-size') {
+        const targetKbps = computeBitrateForTargetSizeKbps(
+          settings.targetSizeMb,
+          sourceMeta.durationSec,
+          audioKbps,
+          sourceMeta.estimatedBitrateBps,
+        );
+        const bufKbps = Math.round(targetKbps * 1.8);
+        args.push(
+          '-crf',
+          codec === 'h265' ? '19' : '17',
+          '-maxrate',
+          `${targetKbps}k`,
+          '-bufsize',
+          `${bufKbps}k`,
+        );
+      } else if (settings.rateControl === 'crf') {
+        const crf = resolveCrfSpecs(settings.crfPreset, targetShortSide, codec);
+        const crfVal = codec === 'h265' ? crf.crfH265 : crf.crfH264;
+        args.push('-crf', String(crfVal));
+      } else if (settings.bitrate === 'wa-1200k') {
         args.push('-crf', '20', '-maxrate', '1350k', '-bufsize', '2700k');
       } else if (settings.bitrate === 'wa-2200k') {
         args.push('-crf', '18', '-maxrate', '2400k', '-bufsize', '4800k');
@@ -285,9 +410,9 @@ export async function processVideoWithFFmpeg(
     let note: string | undefined;
 
     callbacks.onStatus(
-      effectiveEnhance === 'strong'
-        ? `Merestorasi detail video buram (${codecUsed})...`
-        : `Mengoptimalkan video (${codecUsed}, mode cepat CRF)...`,
+      settings.enhanceLevel === 'off'
+        ? `Mengompres & mengenkode video (${codecUsed} · Tanpa Ubah Gambar)...`
+        : `Mengoptimalkan video (${codecUsed})...`,
     );
     let exitCode = await ffmpeg.exec(buildArgs(settings.codec));
 
@@ -364,9 +489,9 @@ export async function processVideoWithFFmpeg(
 }
 
 /**
- * Hybrid Optimizer:
- * 1. Tries hardware-accelerated WebCodecs GPU pipeline + WebGL2 CAS/Deblock shader first — 10-30x faster!
- * 2. Seamlessly falls back to tuned FFmpeg WASM (superfast + perceptual CRF + hqdn3d/unsharp) if WebCodecs is unavailable.
+ * Hybrid Encoder & Lossless Remuxer:
+ * - For `remux`: tries Mediabunny packet-copy remuxing first, falls back to FFmpeg `-c copy`.
+ * - For `optimize`: tries hardware WebCodecs GPU pipeline first, falls back to tuned FFmpeg WASM CRF/Target-Size.
  */
 export async function optimizeVideoFast(
   sourceFile: File,
@@ -377,6 +502,19 @@ export async function optimizeVideoFast(
     onStatus: (message: string) => void;
   },
 ): Promise<OptimizationResult> {
+  if (settings.mode === 'remux') {
+    try {
+      return await remuxVideoWithMediabunny(sourceFile, sourceMeta, callbacks);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'CANCELLED_BY_USER') {
+        throw new Error('Pemrosesan dibatalkan oleh pengguna.');
+      }
+      callbacks.onStatus('Beralih ke remux FFmpeg WebAssembly lokal...');
+      callbacks.onProgress(5);
+      return remuxVideoWithFFmpeg(sourceFile, sourceMeta, callbacks);
+    }
+  }
+
   if (isWebCodecsSupported()) {
     try {
       return await processVideoWithWebCodecs(sourceFile, sourceMeta, settings, callbacks);

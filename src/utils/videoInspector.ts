@@ -310,6 +310,7 @@ export function buildRecommendation(
   const shortSide = Math.min(meta.width, meta.height);
   const longSide = Math.max(meta.width, meta.height);
   const isMP4 = meta.container === 'MP4';
+  const isMovOrM4v = meta.container.includes('MOV') || meta.container === 'M4V';
   const isH264 = meta.codecHint === 'H.264 (AVC)';
   const isHEVC = meta.codecHint === 'H.265 (HEVC)';
   const mbSize = meta.sizeBytes / (1024 * 1024);
@@ -320,89 +321,120 @@ export function buildRecommendation(
       ? `Durasi video ${formatDuration(meta.durationSec)} melebihi batas 30 detik per klip WhatsApp Status. WhatsApp akan memotong video secara otomatis saat diunggah.`
       : null;
 
+  // 1) Already crisp MP4 H.264 within WhatsApp Status size ceiling -> Original Preserve
+  if (
+    isMP4 &&
+    isH264 &&
+    shortSide >= 720 &&
+    longSide <= 1920 &&
+    bitrateMbps >= 1.8 &&
+    bitrateMbps <= 4.5 &&
+    mbSize <= 14
+  ) {
+    return {
+      recommendedMode: 'preserve',
+      recommendedPreset: 'original',
+      recommendedCodec: 'h264',
+      recommendedRateControl: 'target-size',
+      recommendedTargetSizeMb: 12,
+      recommendedCrf: 'lossless-visual',
+      recommendedBitrate: appSettings.defaultBitrate,
+      recommendedFps: 'original',
+      recommendedAudio: 'copy',
+      recommendedEnhance: 'off',
+      headline: 'Gunakan Original Preserve Mode (Sudah di Titik Tajam & Ukuran Aman WA)',
+      reasons: [
+        'Video sudah berformat MP4 H.264 dengan resolusi HD dan ukuran aman di bawah 14 MB.',
+        'Tidak perlu encoding ulang agar 100% piksel, warna, dan ketajaman asli tidak berubah.',
+      ],
+      statusDurationWarning,
+    };
+  }
+
+  // 2) MOV/M4V already <= 14 MB in H.264/HEVC -> Instant Lossless Remux to MP4
+  if (isMovOrM4v && (isH264 || isHEVC) && longSide <= 1920 && mbSize <= 14) {
+    return {
+      recommendedMode: 'remux',
+      recommendedPreset: 'original',
+      recommendedCodec: isHEVC ? 'h265' : 'h264',
+      recommendedRateControl: 'target-size',
+      recommendedTargetSizeMb: 12,
+      recommendedCrf: 'lossless-visual',
+      recommendedBitrate: appSettings.defaultBitrate,
+      recommendedFps: 'original',
+      recommendedAudio: 'copy',
+      recommendedEnhance: 'off',
+      headline: 'Rekomendasi: Remux MP4 Cepat (Stream Copy · 0% Ubah Kualitas Gambar)',
+      reasons: [
+        `File ${meta.container} sudah berukuran aman (${mbSize.toFixed(1)} MB) sehingga tidak perlu dikompres ulang.`,
+        'Remux menyalin stream video & audio langsung ke kontainer MP4 (+faststart) tanpa encoding ulang dan tanpa penurunan kualitas sama sekali.',
+      ],
+      statusDurationWarning,
+    };
+  }
+
+  // 3) Low-resolution or starved input -> Restore HD
   const isBlurryOrLowRes =
     (shortSide > 0 && shortSide < 720) ||
-    (bitrateMbps > 0 && bitrateMbps < 1.35);
+    (bitrateMbps > 0 && bitrateMbps < 1.3);
 
   if (isBlurryOrLowRes) {
     return {
       recommendedMode: 'optimize',
       recommendedPreset: 'restore-hd',
       recommendedCodec: 'h264',
+      recommendedRateControl: 'crf',
+      recommendedTargetSizeMb: 12,
+      recommendedCrf: 'lossless-visual',
       recommendedBitrate: 'wa-3200k',
-      recommendedFps: '30',
+      recommendedFps: 'original',
+      recommendedAudio: 'aac-192',
       recommendedEnhance: 'strong',
-      headline: 'Rekomendasi: Pulihkan Video Buram → Full HD 1080p (Restorasi GPU Kuat)',
+      headline: 'Rekomendasi: Pulihkan Video Buram → 1080p HD (Deblock + CAS)',
       reasons: [
         `Sumber video terdeteksi beresolusi/bitrate rendah (${meta.width}×${meta.height}, ${bitrateMbps > 0 ? `${bitrateMbps.toFixed(1)} Mbps` : 'terkompresi'}).`,
-        'Mode Restorasi GPU menghaluskan kotak kompresi (deblock), menajamkan tepi wajah & teks (CAS), lalu meningkatkan skala bersih ke 1080p @ 3.2 Mbps.',
-        'Disarankan kirim lewat Trik Chat HD → Forward ke Status agar ketajaman 1080p tetap terjaga.',
+        'Filter restorasi GPU menghaluskan kotak kompresi lalu menajamkan detail ke 1080p.',
       ],
       statusDurationWarning,
     };
   }
 
-  // Only preserve directly when already crisp MP4 H.264 within WhatsApp Status sweet spot
-  if (
-    isMP4 &&
-    isH264 &&
-    shortSide >= 720 &&
-    longSide <= 1920 &&
-    bitrateMbps >= 2.0 &&
-    bitrateMbps <= 4.2 &&
-    mbSize <= 12.5
-  ) {
-    return {
-      recommendedMode: 'preserve',
-      recommendedPreset: 'original',
-      recommendedCodec: 'h264',
-      recommendedBitrate: appSettings.defaultBitrate,
-      recommendedFps: 'original',
-      recommendedEnhance: 'off',
-      headline: 'Gunakan Original Preserve Mode (Sudah di Titik Tajam Optimal WA)',
-      reasons: [
-        'Video sudah berformat MP4 H.264 dengan resolusi HD (720p/1080p), bitrate bersih, dan ukuran aman di bawah ~12.5 MB.',
-        'Tidak perlu encoding ulang agar ketajaman teks, detail wajah, dan audio asli tidak rusak.',
-      ],
-      statusDurationWarning,
-    };
-  }
-
+  // 4) Standard clean high-bitrate / 4K / > 14 MB video -> Perceptually Lossless Compression (Target 12 MB, Zero Color/Filter Alteration)
   const reasons: string[] = [];
+  if (mbSize > 14) {
+    reasons.push(
+      `Ukuran file (${mbSize.toFixed(1)} MB) terlalu besar untuk batas WhatsApp sehingga akan dipangkas kasar saat diunggah. Mengompres ke target 12 MB (H.264 High VBR) menjaga gambar tetap tajam & identik.`,
+    );
+  }
   if (shortSide > 1080) {
     reasons.push(
-      `Video ${meta.width}×${meta.height} terlalu besar untuk WhatsApp Status dan memicu kompresi kasar. Pre-scale presisi + penajaman GPU menjaga tepi objek tetap tajam.`,
+      `Resolusi ${meta.width}×${meta.height} akan diturunkan presisi ke Full HD 1080p agar kepadatan bit tetap tinggi di batas 12 MB.`,
+    );
+  } else {
+    reasons.push(
+      `Resolusi asli (${meta.width}×${meta.height}), warna BT.709, dan ketajaman alami dipertahankan tanpa filter buatan (Zero Alteration).`,
     );
   }
-  if (bitrateMbps > 4.2 || mbSize > 12.5) {
+  if (isHEVC || isMovOrM4v) {
     reasons.push(
-      `Ukuran (${mbSize.toFixed(1)} MB) atau bitrate (${bitrateMbps.toFixed(1)} Mbps) akan dipangkas berat oleh WhatsApp. Mengunci di ~3.2 Mbps (H.264 30fps CFR + CAS Sharpen) menjaga piksel tetap padat & bersih.`,
-    );
-  }
-  if (isHEVC || meta.container.includes('MOV')) {
-    reasons.push(
-      'Video iPhone MOV/HEVC memakai Variable Frame Rate (VFR) & HDR yang sering menjadi buram saat diproses WhatsApp. Konversi ke H.264 SDR BT.709 30fps CFR menjaga kestabilan.',
-    );
-  }
-  if (reasons.length === 0) {
-    reasons.push(
-      'Profil HD Optimal + Penajaman GPU CAS menyamakan format dengan batas aman WhatsApp agar kompresi ganda tidak membuat video buram.',
+      'Konversi kontainer MOV/HEVC ke MP4 H.264 High Profile memastikan WhatsApp tidak melakukan konversi ulang yang merusak gambar.',
     );
   }
 
-  const recommendedBitrate = meta.durationSec > 18 ? 'wa-auto' : 'wa-3200k';
+  const keepOriginalFps = !meta.fps || meta.fps <= 35;
 
   return {
     recommendedMode: 'optimize',
-    recommendedPreset: 'wa-sweetspot',
+    recommendedPreset: shortSide > 1080 ? '1080p' : 'original',
     recommendedCodec: 'h264',
-    recommendedBitrate,
-    recommendedFps: '30',
-    recommendedEnhance: 'balanced',
-    headline:
-      meta.durationSec > 18
-        ? 'Rekomendasi: WA Status HD Optimal (720p · 30fps CFR · Penajaman GPU)'
-        : 'Rekomendasi: WA Status HD Tajam (1080p · 3.2 Mbps · Penajaman GPU)',
+    recommendedRateControl: 'target-size',
+    recommendedTargetSizeMb: 12,
+    recommendedCrf: 'lossless-visual',
+    recommendedBitrate: 'wa-3200k',
+    recommendedFps: keepOriginalFps ? 'original' : '30',
+    recommendedAudio: isMP4 || isMovOrM4v ? 'copy' : 'aac-192',
+    recommendedEnhance: 'off',
+    headline: 'Rekomendasi: Kompresi Tanpa Ubah Gambar (Target 12 MB · H.264 High)',
     reasons,
     statusDurationWarning,
   };

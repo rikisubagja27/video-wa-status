@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cpu,
   FolderOpen,
+  Layers,
   Play,
   RefreshCw,
   ShieldCheck,
@@ -14,6 +15,7 @@ import {
 import type {
   AudioMode,
   BitrateMode,
+  CrfPreset,
   DeviceCapabilities,
   EnhanceLevel,
   FpsOption,
@@ -21,6 +23,8 @@ import type {
   OptimizationResult,
   OptimizationSettings,
   QualityPreset,
+  RateControlMode,
+  TargetSizeMb,
   VideoCodec,
   VideoMetadata,
 } from '../types/video';
@@ -30,6 +34,7 @@ import {
   optimizeVideoFast,
   resetFFmpegInstance,
 } from '../utils/ffmpegProcessor';
+import {estimateEncodedBitrateAndBytes} from '../utils/videoMath';
 import {isWebCodecsSupported} from '../utils/webcodecsProcessor';
 import {
   formatBitrate,
@@ -84,7 +89,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
           Belum Ada Video yang Dipilih
         </h2>
         <p className="text-sm text-slate-400 max-w-md mx-auto">
-          Pilih video dari Galeri Foto atau aplikasi File terlebih dahulu untuk melihat rekomendasi dan menjalankan optimasi HD lokal.
+          Pilih video dari Galeri Foto atau aplikasi File terlebih dahulu untuk melihat inspeksi codec dan menjalankan encoding/kompresi lokal.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
           <button
@@ -115,11 +120,26 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
     settings.quality,
     metadata.durationSec,
   );
+  const effectiveFps =
+    settings.fps === '30'
+      ? 30
+      : settings.fps === '60'
+        ? 60
+        : Math.round(metadata.fps || 30);
+
   const targetAudioKbps = settings.audio === 'aac-128' ? 128 : 192;
   const sweetSpotKbps = computeWhatsAppSweetSpotKbps(
     metadata.durationSec,
     targetAudioKbps,
     Math.min(targetPreviewDims.width, targetPreviewDims.height),
+  );
+
+  const liveEstimate = estimateEncodedBitrateAndBytes(
+    settings,
+    metadata.durationSec,
+    Math.min(targetPreviewDims.width, targetPreviewDims.height),
+    effectiveFps,
+    metadata.estimatedBitrateBps,
   );
 
   const applyRecommendedSettings = () => {
@@ -128,13 +148,60 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
       mode: recommendation.recommendedMode,
       quality: recommendation.recommendedPreset,
       codec: recommendation.recommendedCodec,
-      audio: 'aac-192',
+      audio: recommendation.recommendedAudio,
+      rateControl: recommendation.recommendedRateControl,
+      targetSizeMb: recommendation.recommendedTargetSizeMb,
+      crfPreset: recommendation.recommendedCrf,
       bitrate: recommendation.recommendedBitrate,
       fps: recommendation.recommendedFps,
       enforceCfr: true,
       lanczosSharpen: recommendation.recommendedEnhance !== 'off',
       enhanceLevel: recommendation.recommendedEnhance,
     });
+  };
+
+  const applyQuickPreset = (presetId: 'wa-zero-loss' | 'crf-lossless' | 'restore-blur') => {
+    const keepFps: FpsOption = !metadata.fps || metadata.fps <= 35 ? 'original' : '30';
+    if (presetId === 'wa-zero-loss') {
+      onChangeSettings({
+        ...settings,
+        mode: 'optimize',
+        quality: shortSide > 1080 ? '1080p' : 'original',
+        codec: 'h264',
+        rateControl: 'target-size',
+        targetSizeMb: 12,
+        fps: keepFps,
+        enforceCfr: true,
+        enhanceLevel: 'off',
+        lanczosSharpen: false,
+      });
+    } else if (presetId === 'crf-lossless') {
+      onChangeSettings({
+        ...settings,
+        mode: 'optimize',
+        quality: 'original',
+        codec: 'h264',
+        rateControl: 'crf',
+        crfPreset: 'lossless-visual',
+        fps: 'original',
+        enforceCfr: true,
+        enhanceLevel: 'off',
+        lanczosSharpen: false,
+      });
+    } else {
+      onChangeSettings({
+        ...settings,
+        mode: 'optimize',
+        quality: 'restore-hd',
+        codec: 'h264',
+        rateControl: 'crf',
+        crfPreset: 'lossless-visual',
+        fps: keepFps,
+        enforceCfr: true,
+        enhanceLevel: 'strong',
+        lanczosSharpen: true,
+      });
+    }
   };
 
   const handleRunOptimization = async () => {
@@ -168,9 +235,11 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
     setIsProcessing(true);
     setProgress(0);
     setStatusMessage(
-      isWebCodecsSupported()
-        ? 'Mengaktifkan akselerasi GPU perangkat...'
-        : 'Menginisialisasi FFmpeg WebAssembly lokal...',
+      settings.mode === 'remux'
+        ? 'Menyiapkan remux stream copy ke MP4 (0% re-encode)...'
+        : isWebCodecsSupported()
+          ? 'Mengaktifkan encoder hardware GPU perangkat...'
+          : 'Menginisialisasi encoder FFmpeg WebAssembly lokal...',
     );
 
     try {
@@ -195,7 +264,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
     resetFFmpegInstance();
     setIsProcessing(false);
     setProgress(0);
-    setStatusMessage('Pemrosesan dibatalkan dan memori FFmpeg dibersihkan.');
+    setStatusMessage('Pemrosesan dibatalkan dan memori encoder dibersihkan.');
   };
 
   const qualityOptions: Array<{
@@ -205,22 +274,9 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
     disabled?: boolean;
   }> = [
     {
-      id: 'wa-sweetspot',
-      label: 'WA Status HD Optimal',
-      detail: '1080p/720p 30fps CFR + CAS Sharpen GPU (tajam & aman di bawah batas ukuran WA)',
-    },
-    {
-      id: 'restore-hd',
-      label: 'Pulihkan Video Buram → 1080p',
-      detail:
-        shortSide < 1080
-          ? 'Hapus kotak kompresi (deblock), pertajam detail, & upscale bersih ke 1080p HD'
-          : 'Restorasi GPU kuat (deblock + CAS sharpen) pada resolusi 1080p HD',
-    },
-    {
       id: 'original',
-      label: 'Resolusi Asli',
-      detail: `${metadata.width}×${metadata.height} (Tanpa ubah skala)`,
+      label: 'Pertahankan Resolusi Asli',
+      detail: `${metadata.width}×${metadata.height} (Tanpa downscale, detail piksel utuh)`,
     },
     {
       id: '1080p',
@@ -228,12 +284,20 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
       detail:
         shortSide <= 1080
           ? 'Sesuai sumber (tanpa upscaling)'
-          : 'Downscale presisi ke 1080p',
+          : 'Downscale presisi 4K → 1080p agar kompresi padat',
     },
     {
       id: '720p',
       label: 'HD 720p',
-      detail: 'Paling ringan & aman untuk klip panjang > 20 detik',
+      detail: 'Ukuran paling ringan untuk video berdurasi > 25 detik',
+    },
+    {
+      id: 'restore-hd',
+      label: 'Pulihkan Video Buram → 1080p',
+      detail:
+        shortSide < 1080
+          ? 'Untuk sumber buram (<720p): deblock + pertajam ke 1080p'
+          : 'Restorasi GPU (deblock + CAS sharpen) pada 1080p',
     },
     {
       id: '4k',
@@ -253,20 +317,21 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
       : 0;
 
   const resultSizeMb = result ? result.sizeBytes / (1024 * 1024) : 0;
-  const isResultInWaSafeZone = resultSizeMb > 0 && resultSizeMb <= 12.5;
+  const isResultInWaSafeZone = resultSizeMb > 0 && resultSizeMb <= 14.5;
 
   return (
     <div className="space-y-6">
-      {/* Mode Switcher: Original Preserve vs Smart HD Optimizer */}
+      {/* Mode Switcher: Encoder / Remux / Original Preserve */}
       <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h1 className="font-display text-xl sm:text-2xl font-bold text-white">
-              Pengaturan Optimasi Video
+              Video Encoder &amp; Kompresor Status WA
             </h1>
             <p className="mt-1 text-sm text-slate-400">
               {metadata.name} · <span className="font-mono">{formatBytes(metadata.sizeBytes)}</span> ·{' '}
-              <span className="font-mono">{metadata.width}×{metadata.height}</span>
+              <span className="font-mono">{metadata.width}×{metadata.height}</span> ·{' '}
+              <span className="font-mono">{formatDuration(metadata.durationSec)}</span>
             </p>
           </div>
 
@@ -282,32 +347,10 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <button
             type="button"
-            onClick={() => onChangeSettings({...settings, mode: 'preserve'})}
-            className={`text-left p-4 rounded-xl border transition cursor-pointer ${
-              settings.mode === 'preserve'
-                ? 'border-emerald-500 bg-emerald-500/10'
-                : 'border-white/10 bg-[#101820] hover:border-white/25'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-display font-semibold text-white text-sm sm:text-base flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                Original Preserve Mode
-              </span>
-              {settings.mode === 'preserve' && (
-                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-              )}
-            </div>
-            <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
-              Tanpa encoding ulang, tanpa menurunkan resolusi, bitrate, FPS, ataupun audio. Cocok jika file sudah di bawah ~15 MB MP4 H.264.
-            </p>
-          </button>
-
-          <button
-            type="button"
+            disabled={isProcessing}
             onClick={() => onChangeSettings({...settings, mode: 'optimize'})}
             className={`text-left p-4 rounded-xl border transition cursor-pointer ${
               settings.mode === 'optimize'
@@ -316,16 +359,64 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-display font-semibold text-white text-sm sm:text-base flex items-center gap-2">
-                <Cpu className="w-4 h-4 text-emerald-400" />
-                Smart HD Optimizer (FFmpeg WASM)
+              <span className="font-display font-semibold text-white text-sm flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />
+                Encoder &amp; Kompresi HD
               </span>
               {settings.mode === 'optimize' && (
                 <Check className="w-4 h-4 text-emerald-400 shrink-0" />
               )}
             </div>
             <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
-              Pulihkan video buram dengan shader GPU (deblock + CAS sharpen) &amp; kunci format H.264 SDR 30fps CFR agar tajam di WhatsApp.
+              Kompres ukuran ke batas Status WA (&le; 12–14 MB) tanpa mengubah warna atau ketajaman gambar, dengan kontrol penuh codec, CRF, dan target ukuran.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={isProcessing}
+            onClick={() => onChangeSettings({...settings, mode: 'remux'})}
+            className={`text-left p-4 rounded-xl border transition cursor-pointer ${
+              settings.mode === 'remux'
+                ? 'border-emerald-500 bg-emerald-500/10'
+                : 'border-white/10 bg-[#101820] hover:border-white/25'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display font-semibold text-white text-sm flex items-center gap-2">
+                <Layers className="w-4 h-4 text-emerald-400 shrink-0" />
+                Remux MP4 (0% Re-Encode)
+              </span>
+              {settings.mode === 'remux' && (
+                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
+              Salin stream video &amp; audio asli dari MOV/M4V ke MP4 (+faststart) dalam hitungan detik tanpa mengubah kualitas 1 piksel pun.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={isProcessing}
+            onClick={() => onChangeSettings({...settings, mode: 'preserve'})}
+            className={`text-left p-4 rounded-xl border transition cursor-pointer ${
+              settings.mode === 'preserve'
+                ? 'border-emerald-500 bg-emerald-500/10'
+                : 'border-white/10 bg-[#101820] hover:border-white/25'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-display font-semibold text-white text-sm flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                Original Preserve
+              </span>
+              {settings.mode === 'preserve' && (
+                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
+              Pertahankan file sumber 100% apa adanya tanpa disentuh sama sekali jika sudah MP4 H.264 aman WA.
             </p>
           </button>
         </div>
@@ -352,9 +443,9 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             <span className="font-mono">{formatBytes(metadata.sizeBytes)}</span>,{' '}
             {metadata.fps ? <span className="font-mono">{metadata.fps} fps</span> : 'FPS asli'}, audio asli) dipertahankan 100% identik.
           </p>
-          {metadata.sizeBytes > 15.5 * 1024 * 1024 && (
+          {metadata.sizeBytes > 15 * 1024 * 1024 && (
             <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-xl px-4 py-3">
-              Peringatan: Ukuran file asli ({formatBytes(metadata.sizeBytes)}) di atas ~15.5 MB. Jika langsung diunggah ke Status WA, WhatsApp biasanya akan mengompres ulang secara berat hingga video terlihat pecah. Disarankan memakai <strong>Smart HD Optimizer &rarr; WA Status Anti-Pecah</strong>.
+              Peringatan: Ukuran file asli ({formatBytes(metadata.sizeBytes)}) di atas ~15 MB. Jika langsung diunggah ke Status WA, WhatsApp akan mengompres paksa hingga pecah. Disarankan memakai <strong>Encoder &amp; Kompresi HD</strong> dengan Target Ukuran <strong>12 MB (Tanpa Ubah Kualitas Gambar)</strong>.
             </p>
           )}
           <ExportActionBar
@@ -365,17 +456,123 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             onAfterExport={handleRunOptimization}
           />
         </section>
+      ) : settings.mode === 'remux' ? (
+        <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-6 space-y-5">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-white">
+              Remux Kontainer MP4 (Stream Copy · 0% Quality Loss)
+            </h2>
+            <p className="mt-1 text-sm text-slate-300 leading-relaxed">
+              Mengemas ulang stream video (<span className="font-mono">{metadata.codecHint ?? metadata.container}</span>) dan audio asli menjadi file <span className="font-mono">.MP4 +faststart</span> tanpa melakukan decode/encode ulang. Kualitas gambar tetap 100% identik dengan aslinya dan proses selesai sangat cepat.
+            </p>
+          </div>
+
+          {!isProcessing ? (
+            <button
+              type="button"
+              onClick={handleRunOptimization}
+              className="min-h-[48px] w-full sm:w-auto px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current shrink-0" />
+              <span>Jalankan Remux MP4 (0% Loss)</span>
+            </button>
+          ) : (
+            <div className="rounded-xl bg-[#101820] border border-emerald-500/30 p-4 space-y-3">
+              <div className="flex items-center justify-between text-sm">
+                <span className="font-medium text-slate-200">{statusMessage}</span>
+                <span className="font-mono font-semibold text-emerald-400">{progress}%</span>
+              </div>
+              <div className="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-200"
+                  style={{width: `${Math.max(4, progress)}%`}}
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleCancelProcessing}
+                  className="min-h-[40px] px-4 py-1.5 rounded-lg border border-white/10 hover:bg-white/5 text-xs text-slate-300 cursor-pointer"
+                >
+                  Batalkan Proses
+                </button>
+              </div>
+            </div>
+          )}
+
+          {processError && (
+            <div
+              role="alert"
+              className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 space-y-3"
+            >
+              <div className="flex items-start gap-2.5 text-sm text-amber-200">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <p>{processError}</p>
+              </div>
+            </div>
+          )}
+        </section>
       ) : (
         <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-6 space-y-6">
-          {/* Quality Preset */}
+          {/* One-tap Encoding Presets */}
+          <div className="space-y-2.5">
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Preset Encoding Cepat
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => applyQuickPreset('wa-zero-loss')}
+                className={`text-left px-3.5 py-2.5 rounded-xl border text-xs transition cursor-pointer ${
+                  settings.rateControl === 'target-size' && settings.enhanceLevel === 'off'
+                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-200'
+                    : 'border-white/10 bg-[#101820] hover:border-white/25 text-slate-300'
+                }`}
+              >
+                <p className="font-semibold text-white">Kompres WA Tanpa Ubah Gambar</p>
+                <p className="mt-0.5 text-[11px] opacity-80">Target &le; 12 MB · Tanpa filter · Warna utuh</p>
+              </button>
+
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => applyQuickPreset('crf-lossless')}
+                className={`text-left px-3.5 py-2.5 rounded-xl border text-xs transition cursor-pointer ${
+                  settings.rateControl === 'crf' && settings.crfPreset === 'lossless-visual' && settings.enhanceLevel === 'off'
+                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-200'
+                    : 'border-white/10 bg-[#101820] hover:border-white/25 text-slate-300'
+                }`}
+              >
+                <p className="font-semibold text-white">Kualitas Identik Asli (CRF 17)</p>
+                <p className="mt-0.5 text-[11px] opacity-80">Resolusi asli · Visually lossless · Chat HD</p>
+              </button>
+
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={() => applyQuickPreset('restore-blur')}
+                className={`text-left px-3.5 py-2.5 rounded-xl border text-xs transition cursor-pointer ${
+                  settings.quality === 'restore-hd' && settings.enhanceLevel === 'strong'
+                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-200'
+                    : 'border-white/10 bg-[#101820] hover:border-white/25 text-slate-300'
+                }`}
+              >
+                <p className="font-semibold text-white">Pulihkan Video Buram → 1080p</p>
+                <p className="mt-0.5 text-[11px] opacity-80">Deblock + CAS Sharpen GPU untuk klip pecah</p>
+              </button>
+            </div>
+          </div>
+
+          {/* Target Resolution */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-sm font-semibold text-white">
-                Profil Resolusi &amp; Kualitas
+                Resolusi Output
               </label>
               <span className="font-mono text-xs text-emerald-400">
                 Output: {targetPreviewDims.width}×{targetPreviewDims.height}
-                {settings.bitrate === 'wa-auto' ? ` · ~${(sweetSpotKbps / 1000).toFixed(1)} Mbps` : ''}
+                {targetPreviewDims.resized ? ' (Disesuaikan)' : ' (100% Asli)'}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -386,34 +583,18 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                     key={opt.id}
                     type="button"
                     disabled={opt.disabled || isProcessing}
-                    onClick={() => {
-                      if (opt.id === 'restore-hd') {
-                        onChangeSettings({
-                          ...settings,
-                          quality: 'restore-hd',
-                          enhanceLevel: 'strong',
-                          lanczosSharpen: true,
-                          bitrate:
-                            settings.bitrate === 'wa-1200k' || settings.bitrate === 'wa-2200k'
-                              ? 'wa-3200k'
-                              : settings.bitrate,
-                        });
-                      } else if (opt.id === 'wa-sweetspot') {
-                        onChangeSettings({
-                          ...settings,
-                          quality: 'wa-sweetspot',
-                          bitrate: 'wa-auto',
-                          enhanceLevel:
-                            settings.enhanceLevel === 'off' ? 'balanced' : settings.enhanceLevel,
-                          lanczosSharpen: true,
-                        });
-                      } else {
-                        onChangeSettings({
-                          ...settings,
-                          quality: opt.id,
-                        });
-                      }
-                    }}
+                    onClick={() =>
+                      onChangeSettings({
+                        ...settings,
+                        quality: opt.id,
+                        enhanceLevel:
+                          opt.id === 'restore-hd'
+                            ? 'strong'
+                            : settings.quality === 'restore-hd'
+                              ? 'off'
+                              : settings.enhanceLevel,
+                      })
+                    }
                     className={`min-h-[68px] text-left p-3.5 rounded-xl border transition ${
                       opt.disabled
                         ? 'opacity-45 cursor-not-allowed border-white/5 bg-[#0D1319]'
@@ -430,11 +611,100 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             </div>
           </div>
 
-          {/* Codec, Audio, Bitrate, FPS Grid */}
+          {/* Encoder Rate Control & Parameters */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="space-y-2">
+              <label htmlFor="rate-control-select" className="block text-xs font-medium text-slate-300">
+                Mode Kontrol Kompresi
+              </label>
+              <select
+                id="rate-control-select"
+                disabled={isProcessing}
+                value={settings.rateControl}
+                onChange={(e) =>
+                  onChangeSettings({...settings, rateControl: e.target.value as RateControlMode})
+                }
+                className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
+              >
+                <option value="target-size">Target Ukuran File (Aman WA)</option>
+                <option value="crf">Constant Quality (CRF / Visually Lossless)</option>
+                <option value="vbr">Bitrate VBR Manual</option>
+              </select>
+            </div>
+
+            {settings.rateControl === 'target-size' ? (
+              <div className="space-y-2">
+                <label htmlFor="target-size-select" className="block text-xs font-medium text-slate-300">
+                  Target Ukuran Maksimal
+                </label>
+                <select
+                  id="target-size-select"
+                  disabled={isProcessing}
+                  value={settings.targetSizeMb}
+                  onChange={(e) =>
+                    onChangeSettings({
+                      ...settings,
+                      targetSizeMb: Number(e.target.value) as TargetSizeMb,
+                    })
+                  }
+                  className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value={8}>8 MB (Ultra Aman Tab Status WA)</option>
+                  <option value={10}>10 MB (Tajam Status WA)</option>
+                  <option value={12}>12 MB (Rekomendasi Tanpa Turun Kualitas)</option>
+                  <option value={14}>14 MB (Kualitas Maksimal &lt; Batas 15 MB)</option>
+                </select>
+              </div>
+            ) : settings.rateControl === 'crf' ? (
+              <div className="space-y-2">
+                <label htmlFor="crf-select" className="block text-xs font-medium text-slate-300">
+                  Tingkat Kualitas (CRF)
+                </label>
+                <select
+                  id="crf-select"
+                  disabled={isProcessing}
+                  value={settings.crfPreset}
+                  onChange={(e) =>
+                    onChangeSettings({...settings, crfPreset: e.target.value as CrfPreset})
+                  }
+                  className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="lossless-visual">CRF 17 (Visually Lossless · Identik Asli)</option>
+                  <option value="balanced">CRF 19 (Seimbang · Efisien &amp; Tajam)</option>
+                  <option value="compact">CRF 22 (Kompresi Ringkas)</option>
+                </select>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <label htmlFor="bitrate-select" className="block text-xs font-medium text-slate-300">
+                  Bitrate Video (VBR)
+                </label>
+                <select
+                  id="bitrate-select"
+                  disabled={isProcessing}
+                  value={settings.bitrate}
+                  onChange={(e) =>
+                    onChangeSettings({...settings, bitrate: e.target.value as BitrateMode})
+                  }
+                  className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="wa-3200k">3.2 Mbps (Tajam Status WA &amp; Chat HD)</option>
+                  <option value="wa-2200k">2.2 Mbps (720p Stabil · Klip Panjang)</option>
+                  <option value="wa-1200k">1.2 Mbps (Hemat Ukuran Kecil)</option>
+                  <option value="wa-auto">
+                    Otomatis Sweet Spot (~{(sweetSpotKbps / 1000).toFixed(1)} Mbps)
+                  </option>
+                  <option value="auto-hd">Otomatis HD (Untuk Chat HD / Arsip)</option>
+                  <option value="6m">6 Mbps (VBV Terkendali)</option>
+                  <option value="8m">8 Mbps (HD Tajam)</option>
+                  <option value="12m">12 Mbps (Maksimum Lokal)</option>
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-2">
               <label htmlFor="codec-select" className="block text-xs font-medium text-slate-300">
-                Codec Video
+                Codec Encoder
               </label>
               <select
                 id="codec-select"
@@ -445,53 +715,8 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 }
                 className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
               >
-                <option value="h264">H.264 High + BT.709 (Terbaik untuk WA)</option>
-                <option value="h265">H.265 / HEVC (Jika didukung)</option>
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <label htmlFor="audio-select" className="block text-xs font-medium text-slate-300">
-                Audio Output
-              </label>
-              <select
-                id="audio-select"
-                disabled={isProcessing}
-                value={settings.audio}
-                onChange={(e) =>
-                  onChangeSettings({...settings, audio: e.target.value as AudioMode})
-                }
-                className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
-              >
-                <option value="aac-192">AAC 192 kbps (Kualitas Tinggi)</option>
-                <option value="aac-128">AAC 128 kbps (Hemat Bitrate Video)</option>
-                <option value="copy">Salin Audio Asli (Copy)</option>
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <label htmlFor="bitrate-select" className="block text-xs font-medium text-slate-300">
-                Pengaturan Bitrate
-              </label>
-              <select
-                id="bitrate-select"
-                disabled={isProcessing}
-                value={settings.bitrate}
-                onChange={(e) =>
-                  onChangeSettings({...settings, bitrate: e.target.value as BitrateMode})
-                }
-                className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
-              >
-                <option value="wa-3200k">3.2 Mbps (Tajam Status WA &amp; Chat HD)</option>
-                <option value="wa-2200k">2.2 Mbps (720p Stabil · Klip Panjang)</option>
-                <option value="wa-1200k">1.2 Mbps (Hemat Ukuran Kecil)</option>
-                <option value="wa-auto">
-                  Otomatis Sweet Spot (~{(sweetSpotKbps / 1000).toFixed(1)} Mbps)
-                </option>
-                <option value="auto-hd">Otomatis HD (Untuk Chat HD / Arsip)</option>
-                <option value="6m">6 Mbps (VBV Terkendali)</option>
-                <option value="8m">8 Mbps (HD Tajam)</option>
-                <option value="12m">12 Mbps (Maksimum Lokal)</option>
+                <option value="h264">H.264 High Profile (Kompatibel Semua WA)</option>
+                <option value="h265">H.265 / HEVC (40% Lebih Hemat Ukuran)</option>
               </select>
             </div>
 
@@ -508,20 +733,42 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 }
                 className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
               >
-                <option value="30">30 fps (Paling Mulus &amp; Stabil di Status WA)</option>
+                <option value="original">Pertahankan FPS Asli (Tanpa Ubah Gerakan)</option>
+                <option value="30">30 fps (CFR Stabil Status WA)</option>
                 <option
                   value="60"
                   disabled={metadata.fps !== null && metadata.fps < 50}
                 >
                   60 fps {metadata.fps !== null && metadata.fps < 50 ? '(Sumber <60fps)' : '(Butuh bitrate lebih tinggi)'}
                 </option>
-                <option value="original">Pertahankan FPS Asli</option>
               </select>
             </div>
           </div>
 
-          {/* Smoothness & Sharpness Toggles */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Audio, CFR & Optional Image Filter */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="p-3.5 rounded-xl bg-[#101820] border border-white/10 space-y-2">
+              <label htmlFor="audio-select" className="block text-xs font-semibold text-white">
+                Audio Stream
+              </label>
+              <select
+                id="audio-select"
+                disabled={isProcessing}
+                value={settings.audio}
+                onChange={(e) =>
+                  onChangeSettings({...settings, audio: e.target.value as AudioMode})
+                }
+                className="w-full min-h-[40px] rounded-lg bg-[#131B22] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
+              >
+                <option value="copy">Salin Audio Asli (Lossless Copy)</option>
+                <option value="aac-192">AAC 192 kbps (Kualitas Tinggi)</option>
+                <option value="aac-128">AAC 128 kbps (Hemat Bitrate Video)</option>
+              </select>
+              <p className="text-[11px] text-slate-400">
+                Menyalin audio asli mempertahankan kualitas suara tanpa encoding ulang bila kompatibel MP4.
+              </p>
+            </div>
+
             <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#101820] border border-white/10 cursor-pointer">
               <input
                 type="checkbox"
@@ -533,9 +780,9 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 className="mt-0.5 w-5 h-5 accent-emerald-500 rounded shrink-0 cursor-pointer"
               />
               <div className="text-xs">
-                <p className="font-semibold text-white">Smooth Motion (Constant Frame Rate / CFR)</p>
+                <p className="font-semibold text-white">Smooth Motion (CFR)</p>
                 <p className="mt-0.5 text-slate-400">
-                  Menghilangkan frame rate tidak tetap (VFR) bawaan kamera iPhone agar video tidak patah-patah setelah diproses WhatsApp.
+                  Menjaga frame rate tetap stabil (Constant Frame Rate) agar video iPhone tidak patah-patah di WhatsApp.
                 </p>
               </div>
             </label>
@@ -543,14 +790,14 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             <div className="p-3.5 rounded-xl bg-[#101820] border border-white/10 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="enhance-level-select" className="text-xs font-semibold text-white">
-                  Restorasi &amp; Penajaman GPU (WebGL2 CAS)
+                  Filter Gambar
                 </label>
                 <span className="font-mono text-[11px] text-emerald-400">
-                  {settings.enhanceLevel === 'strong'
-                    ? 'Kuat'
+                  {settings.enhanceLevel === 'off'
+                    ? 'Asli 100%'
                     : settings.enhanceLevel === 'balanced'
-                      ? 'Seimbang'
-                      : 'Mati'}
+                      ? 'Pertajam Halus'
+                      : 'Restorasi Kuat'}
                 </span>
               </div>
               <select
@@ -567,22 +814,38 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 }}
                 className="w-full min-h-[40px] rounded-lg bg-[#131B22] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
               >
-                <option value="strong">Restorasi Kuat (Untuk Video Buram/Pecah — Deblock + CAS)</option>
-                <option value="balanced">Seimbang (Pertajam Detail &amp; Kontras HD)</option>
-                <option value="off">Mati (Tanpa Filter GPU)</option>
+                <option value="off">Tanpa Filter (Pertahankan Warna &amp; Gambar Asli)</option>
+                <option value="balanced">Pertajam Halus (CAS GPU)</option>
+                <option value="strong">Restorasi Kuat (Untuk Video Sumber Buram)</option>
               </select>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Menghaluskan kotak kompresi (deblock) dan menajamkan tepi wajah/teks langsung di GPU sebelum dikirim ke WhatsApp.
+                Pilih <strong>Tanpa Filter</strong> agar kontras, warna, dan tekstur video asli tidak diubah sama sekali.
               </p>
             </div>
           </div>
 
-          {/* iPhone RAM advisory */}
-          {capabilities.isIOS && (
-            <p className="text-xs text-slate-400">
-              Catatan Safari iPhone: Pemrosesan berjalan 100% di RAM Safari. Menggunakan preset <strong>WA Status Anti-Pecah</strong> dengan <strong>30 fps CFR</strong> memberikan hasil paling mulus dan minim pecah saat diunggah ke Status WhatsApp.
-            </p>
-          )}
+          {/* Live Encoder Output Estimate */}
+          <div className="rounded-xl bg-[#101820] border border-emerald-500/20 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="space-y-0.5">
+              <p className="text-slate-400">Estimasi Output Encoding</p>
+              <p className="font-mono font-semibold text-white">
+                {targetPreviewDims.width}×{targetPreviewDims.height} ·{' '}
+                {settings.codec === 'h265' ? 'H.265/HEVC' : 'H.264 High'} ·{' '}
+                ~{(liveEstimate.videoKbps / 1000).toFixed(1)} Mbps video
+              </p>
+            </div>
+            <div className="text-left sm:text-right space-y-0.5">
+              <p className="text-slate-400">Perkiraan Ukuran File</p>
+              <p className="font-mono font-semibold text-emerald-400">
+                ~{formatBytes(liveEstimate.estimatedBytes)}{' '}
+                {metadata.sizeBytes > 0 && liveEstimate.estimatedBytes > 0 && (
+                  <span className="text-slate-400 font-normal">
+                    ({Math.round(((liveEstimate.estimatedBytes - metadata.sizeBytes) / metadata.sizeBytes) * 100)}%)
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
 
           {/* Action / Progress */}
           {!isProcessing ? (
@@ -593,7 +856,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 className="min-h-[48px] flex-1 px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current shrink-0" />
-                <span>Mulai Optimasi HD Lokal</span>
+                <span>Encode &amp; Kompres Video Sekarang</span>
               </button>
             </div>
           ) : (
@@ -644,13 +907,13 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
       )}
 
       {/* Before and After Comparison */}
-      {result && result.mode === 'optimize' && (
+      {result && (result.mode === 'optimize' || result.mode === 'remux') && (
         <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 className="font-display text-lg sm:text-xl font-bold text-white flex items-center gap-2">
                 <ArrowLeftRight className="w-5 h-5 text-emerald-400" />
-                <span>Perbandingan Sebelum &amp; Sesudah Optimasi</span>
+                <span>Perbandingan Sebelum &amp; Sesudah Encoding</span>
               </h2>
               <p className="mt-1 text-xs text-slate-400">
                 Selesai diproses lokal dalam{' '}
@@ -667,7 +930,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 [
                   {id: 'both', label: 'Berdampingan'},
                   {id: 'before', label: 'Asli'},
-                  {id: 'after', label: 'Hasil HD'},
+                  {id: 'after', label: 'Hasil Encode'},
                 ] as const
               ).map((tab) => (
                 <button
@@ -702,19 +965,19 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             <div className="space-y-1">
               <p className="font-semibold">
                 {isResultInWaSafeZone
-                  ? `Zona Tajam WhatsApp (${formatBytes(result.sizeBytes)} <= 12.5 MB)`
-                  : `Ukuran Output ${formatBytes(result.sizeBytes)} (> 12.5 MB)`}
+                  ? `Siap Unggah WhatsApp (${formatBytes(result.sizeBytes)} <= 14.5 MB)`
+                  : `Ukuran Output ${formatBytes(result.sizeBytes)} (> 14.5 MB)`}
               </p>
               <p className="opacity-90">
                 {isResultInWaSafeZone
-                  ? 'Bitrate & ukuran sudah padat namun aman dari pemangkasan ekstrem WhatsApp. Gunakan Cara A (Trik Chat HD → Forward) atau Cara B (Upload dari Foto via Wi-Fi).'
-                  : 'File di atas 12.5 MB berisiko dipangkas cukup berat di tab Status langsung. Gunakan Cara A (Trik Chat HD → Forward ke Status) atau turunkan bitrate ke 2.2 Mbps.'}
+                  ? 'Ukuran file sudah aman di bawah batas kompresi berat WhatsApp Status sambil menjaga detail visual gambar.'
+                  : 'File di atas 14.5 MB berisiko dikompres ulang cukup berat di tab Status langsung. Gunakan Target Ukuran 12 MB atau kirim lewat Trik Chat HD → Forward.'}
               </p>
             </div>
           </div>
 
           {result.note && (
-            <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-xl px-4 py-2.5">
+            <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-4 py-2.5">
               {result.note}
             </p>
           )}
@@ -748,7 +1011,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             {(compareTab === 'both' || compareTab === 'after') && (
               <div className="rounded-xl bg-[#101820] border border-emerald-500/30 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-emerald-300">Sesudah (Hasil Optimasi HD)</span>
+                  <span className="font-semibold text-emerald-300">Sesudah (Hasil Encode MP4)</span>
                   <span className="font-mono text-emerald-400">
                     {result.width}×{result.height} · {formatBytes(result.sizeBytes)}
                   </span>
@@ -773,7 +1036,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 <tr>
                   <th className="py-3 px-4 font-medium">Parameter</th>
                   <th className="py-3 px-4 font-medium">Sebelum</th>
-                  <th className="py-3 px-4 font-medium">Sesudah Optimasi</th>
+                  <th className="py-3 px-4 font-medium">Sesudah Encoding</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
@@ -813,7 +1076,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                     {metadata.container} / {metadata.codecHint ?? 'Auto'}
                   </td>
                   <td className="py-3 px-4 font-mono text-white">
-                    {result.container} / {result.codecUsed} + AAC (BT.709)
+                    {result.container} / {result.codecUsed}
                   </td>
                 </tr>
                 <tr>
@@ -830,12 +1093,12 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
           </div>
 
           <div className="rounded-xl bg-[#101820] border border-white/10 p-4 text-xs text-slate-300 space-y-2">
-            <p className="font-semibold text-white">2 Cara Upload Terbaik di iPhone Agar Tidak Pecah:</p>
+            <p className="font-semibold text-white">Cara Unggah ke Status WA Agar Kualitas Gambar Tetap Utuh:</p>
             <p>
-              <strong>Cara A — Trik Chat HD ke Status (Paling Tajam 1080p):</strong> Simpan MP4 hasil (preset <strong>Pulihkan Video Buram &rarr; 1080p</strong> atau <strong>WA Status HD Optimal</strong>) ke aplikasi <strong>Foto</strong> &rarr; buka WhatsApp dan kirim ke chat <strong>Pesan ke Diri Sendiri (Message Yourself)</strong> &rarr; ketuk ikon <strong>HD</strong> di bagian atas sebelum mengirim &rarr; setelah terkirim, tahan video tersebut lalu pilih <strong>Teruskan (Forward) &rarr; Status Saya</strong>.
+              <strong>1. Simpan ke Foto &amp; Upload via Wi-Fi:</strong> Ketuk <strong>Simpan Video (MP4)</strong> agar masuk ke aplikasi <strong>Foto</strong>, lalu pilih langsung dari aplikasi WhatsApp (bukan menu Share Safari) dengan koneksi Wi-Fi stabil dan <em>Low Power Mode</em> mati.
             </p>
             <p>
-              <strong>Cara B — Upload Langsung ke Tab Status:</strong> Simpan MP4 hasil ke <strong>Foto</strong> lalu pilih dari dalam aplikasi WhatsApp (bukan menu Share Safari) menggunakan <strong>Wi-Fi stabil</strong> dengan <strong>Mode Daya Rendah (Low Power Mode) mati</strong>.
+              <strong>2. Trik Chat HD → Forward ke Status (Untuk 1080p Maksimal):</strong> Kirim file MP4 hasil encode ke chat <strong>Pesan ke Diri Sendiri</strong> dengan tombol <strong>HD</strong> aktif, lalu tahan video dan pilih <strong>Teruskan (Forward) &rarr; Status Saya</strong>.
             </p>
           </div>
 

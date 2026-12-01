@@ -94,7 +94,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   </p>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
                     <span className="text-emerald-400 font-medium">
-                      {item.mode === 'preserve' ? 'Original Preserve' : item.qualityLabel}
+                      {item.mode === 'preserve'
+                        ? 'Original Preserve'
+                        : item.mode === 'remux'
+                          ? 'Remux MP4 (0% Loss)'
+                          : item.qualityLabel}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono">

@@ -71,14 +71,17 @@ export default function App() {
 
   const [optimizerSettings, setOptimizerSettings] = useState<OptimizationSettings>(() => ({
     mode: 'optimize',
-    quality: 'wa-sweetspot',
+    quality: 'original',
     codec: loadAppSettings().defaultCodec,
-    audio: 'aac-192',
+    audio: 'copy',
+    rateControl: 'target-size',
+    targetSizeMb: 12,
+    crfPreset: 'lossless-visual',
     bitrate: loadAppSettings().defaultBitrate,
-    fps: '30',
+    fps: 'original',
     enforceCfr: true,
-    lanczosSharpen: true,
-    enhanceLevel: 'balanced',
+    lanczosSharpen: false,
+    enhanceLevel: 'off',
   }));
   const [optimizationResult, setOptimizationResult] = useState<OptimizationResult | null>(null);
 
@@ -140,7 +143,10 @@ export default function App() {
           mode: rec.recommendedMode,
           quality: rec.recommendedPreset,
           codec: rec.recommendedCodec,
-          audio: 'aac-192',
+          audio: rec.recommendedAudio,
+          rateControl: rec.recommendedRateControl,
+          targetSizeMb: rec.recommendedTargetSizeMb,
+          crfPreset: rec.recommendedCrf,
           bitrate: rec.recommendedBitrate,
           fps: rec.recommendedFps,
           enforceCfr: true,
@@ -198,7 +204,9 @@ export default function App() {
         qualityLabel:
           res.mode === 'preserve'
             ? 'Original Preserve'
-            : `${optimizerSettings.quality.toUpperCase()} · ${res.codecUsed}`,
+            : res.mode === 'remux'
+              ? 'Remux MP4 (0% Loss)'
+              : `${optimizerSettings.quality.toUpperCase()} · ${res.codecUsed}`,
         beforeSizeBytes: metadata.sizeBytes,
         afterSizeBytes: res.sizeBytes,
         beforeResolution: `${metadata.width}×${metadata.height}`,

@@ -1,5 +1,7 @@
 export type TabId = 'home' | 'optimizer' | 'history' | 'guide' | 'settings';
 
+export type EncodeMode = 'preserve' | 'remux' | 'optimize';
+
 export type QualityPreset =
   | 'wa-sweetspot'
   | 'restore-hd'
@@ -11,6 +13,12 @@ export type QualityPreset =
 export type VideoCodec = 'h264' | 'h265';
 
 export type AudioMode = 'aac-192' | 'aac-128' | 'copy';
+
+export type RateControlMode = 'target-size' | 'crf' | 'vbr';
+
+export type TargetSizeMb = 8 | 10 | 12 | 14;
+
+export type CrfPreset = 'lossless-visual' | 'balanced' | 'compact';
 
 export type BitrateMode =
   | 'wa-1200k'
@@ -51,11 +59,15 @@ export interface DeviceCapabilities {
 }
 
 export interface OptimizationRecommendation {
-  recommendedMode: 'preserve' | 'optimize';
+  recommendedMode: EncodeMode;
   recommendedPreset: QualityPreset;
   recommendedCodec: VideoCodec;
+  recommendedRateControl: RateControlMode;
+  recommendedTargetSizeMb: TargetSizeMb;
+  recommendedCrf: CrfPreset;
   recommendedBitrate: BitrateMode;
   recommendedFps: FpsOption;
+  recommendedAudio: AudioMode;
   recommendedEnhance: EnhanceLevel;
   headline: string;
   reasons: string[];
@@ -63,10 +75,13 @@ export interface OptimizationRecommendation {
 }
 
 export interface OptimizationSettings {
-  mode: 'preserve' | 'optimize';
+  mode: EncodeMode;
   quality: QualityPreset;
   codec: VideoCodec;
   audio: AudioMode;
+  rateControl: RateControlMode;
+  targetSizeMb: TargetSizeMb;
+  crfPreset: CrfPreset;
   bitrate: BitrateMode;
   fps: FpsOption;
   enforceCfr: boolean;
@@ -75,7 +90,7 @@ export interface OptimizationSettings {
 }
 
 export interface OptimizationResult {
-  mode: 'preserve' | 'optimize';
+  mode: EncodeMode;
   file: File;
   previewUrl: string;
   sizeBytes: number;
@@ -93,7 +108,7 @@ export interface HistoryItem {
   id: string;
   createdAt: number;
   fileName: string;
-  mode: 'preserve' | 'optimize';
+  mode: EncodeMode;
   qualityLabel: string;
   beforeSizeBytes: number;
   afterSizeBytes: number;

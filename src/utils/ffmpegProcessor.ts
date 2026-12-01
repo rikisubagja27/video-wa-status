@@ -22,6 +22,37 @@ export {computeTargetDimensions, computeWhatsAppSweetSpotKbps} from './videoMath
 
 let ffmpegInstance: FFmpeg | null = null;
 let loadPromise: Promise<FFmpeg> | null = null;
+let activeCoreBlobURL: string | null = null;
+let activeWasmBlobURL: string | null = null;
+
+function revokeActiveBlobURLs(): void {
+  if (activeCoreBlobURL) {
+    URL.revokeObjectURL(activeCoreBlobURL);
+    activeCoreBlobURL = null;
+  }
+  if (activeWasmBlobURL) {
+    URL.revokeObjectURL(activeWasmBlobURL);
+    activeWasmBlobURL = null;
+  }
+}
+
+function withLoadTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error('Waktu memuat engine FFmpeg WebAssembly habis. Periksa koneksi atau muat ulang halaman.'));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 async function buildChunkedWasmBlobURL(): Promise<string> {
   try {
@@ -68,18 +99,19 @@ export async function getFFmpegInstance(
     const ffmpeg = new FFmpeg();
     onStatus?.('Memuat engine FFmpeg WebAssembly lokal...');
 
+    revokeActiveBlobURLs();
     const coreURL = await toBlobURL('/ffmpeg/ffmpeg-core.js', 'text/javascript');
     const wasmURL = await buildChunkedWasmBlobURL();
+    activeCoreBlobURL = coreURL;
+    activeWasmBlobURL = wasmURL;
 
-    try {
-      await ffmpeg.load({
+    await withLoadTimeout(
+      ffmpeg.load({
         coreURL,
         wasmURL,
-      });
-    } finally {
-      URL.revokeObjectURL(coreURL);
-      URL.revokeObjectURL(wasmURL);
-    }
+      }),
+      35_000,
+    );
 
     ffmpegInstance = ffmpeg;
     return ffmpeg;
@@ -90,6 +122,7 @@ export async function getFFmpegInstance(
   } catch (err) {
     loadPromise = null;
     ffmpegInstance = null;
+    revokeActiveBlobURLs();
     throw err;
   }
 }
@@ -105,12 +138,25 @@ export function resetFFmpegInstance(): void {
   }
   ffmpegInstance = null;
   loadPromise = null;
+  revokeActiveBlobURLs();
 }
 
 function buildOutputFilename(originalName: string, suffix = 'WA_HD'): string {
   const base = originalName.replace(/\.[^.]+$/, '') || 'wa-status-video';
   const safeBase = base.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
   return `${safeBase}_${suffix}.mp4`;
+}
+
+function parseLogTimeSeconds(message: string): number | null {
+  const match = /time=(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/.exec(message);
+  if (!match) return null;
+  const hrs = Number(match[1]);
+  const mins = Number(match[2]);
+  const secs = Number(match[3]);
+  if (!Number.isFinite(hrs) || !Number.isFinite(mins) || !Number.isFinite(secs)) {
+    return null;
+  }
+  return hrs * 3600 + mins * 60 + secs;
 }
 
 export async function remuxVideoWithFFmpeg(
@@ -122,6 +168,7 @@ export async function remuxVideoWithFFmpeg(
   },
 ): Promise<OptimizationResult> {
   const startedAt = performance.now();
+  callbacks.onProgress(4);
   const ffmpeg = await getFFmpegInstance(callbacks.onStatus);
 
   const ext = sourceFile.name.split('.').pop()?.toLowerCase() || 'mov';
@@ -134,6 +181,7 @@ export async function remuxVideoWithFFmpeg(
 
     const buffer = await sourceFile.arrayBuffer();
     await ffmpeg.writeFile(inputFileName, new Uint8Array(buffer));
+    callbacks.onProgress(35);
 
     let exitCode = await ffmpeg.exec([
       '-i',
@@ -149,6 +197,7 @@ export async function remuxVideoWithFFmpeg(
     let audioNote = '';
     if (exitCode !== 0) {
       callbacks.onStatus('Menyalin video 100% utuh & menyesuaikan audio ke AAC MP4...');
+      callbacks.onProgress(55);
       exitCode = await ffmpeg.exec([
         '-i',
         inputFileName,
@@ -168,7 +217,7 @@ export async function remuxVideoWithFFmpeg(
 
     if (exitCode !== 0) {
       throw new Error(
-        'Format codec video sumber tidak dapat di-remux langsung ke MP4. Gunakan Mode Kompresi & Encoding Video.',
+        'Format codec video sumber tidak dapat di-remux langsung ke MP4. Gunakan Mode Encoder & Kompresi HD.',
       );
     }
 
@@ -231,22 +280,52 @@ export async function processVideoWithFFmpeg(
   },
 ): Promise<OptimizationResult> {
   const startedAt = performance.now();
+  callbacks.onProgress(3);
   const ffmpeg = await getFFmpegInstance(callbacks.onStatus);
 
   const ext = sourceFile.name.split('.').pop()?.toLowerCase() || 'mp4';
   const inputFileName = `input_${Date.now()}.${ext}`;
   const outputFileName = `output_${Date.now()}.mp4`;
 
-  const progressHandler = ({progress}: {progress: number}) => {
-    const clamped = Math.max(0, Math.min(99, Math.round(progress * 100)));
-    callbacks.onProgress(clamped);
+  let maxReportedPct = 10;
+  const reportMonotonic = (pct: number) => {
+    if (!Number.isFinite(pct)) return;
+    const clamped = Math.max(maxReportedPct, Math.min(98, Math.round(pct)));
+    if (clamped > maxReportedPct) {
+      maxReportedPct = clamped;
+      callbacks.onProgress(clamped);
+    }
+  };
+
+  const progressHandler = ({progress, time}: {progress: number; time?: number}) => {
+    let ratio = Number.isFinite(progress) && progress > 0 && progress <= 1.2 ? Math.min(1, progress) : 0;
+    if (ratio <= 0 && typeof time === 'number' && Number.isFinite(time) && time > 0 && sourceMeta.durationSec > 0) {
+      ratio = Math.min(1, time / 1_000_000 / sourceMeta.durationSec);
+    }
+    if (ratio > 0) {
+      reportMonotonic(10 + ratio * 88);
+    }
+  };
+
+  const recentLogs: string[] = [];
+  const logHandler = ({message}: {message: string}) => {
+    if (message) {
+      recentLogs.push(message);
+      if (recentLogs.length > 25) recentLogs.shift();
+      const parsedSec = parseLogTimeSeconds(message);
+      if (parsedSec !== null && parsedSec > 0 && sourceMeta.durationSec > 0) {
+        const ratio = Math.min(1, parsedSec / sourceMeta.durationSec);
+        reportMonotonic(10 + ratio * 88);
+      }
+    }
   };
 
   ffmpeg.on('progress', progressHandler);
+  ffmpeg.on('log', logHandler);
 
   try {
-    callbacks.onStatus('Menyiapkan video di memori lokal perangkat...');
-    callbacks.onProgress(2);
+    callbacks.onStatus('Menyalin video ke memori lokal FFmpeg WASM...');
+    callbacks.onProgress(6);
 
     const buffer = await sourceFile.arrayBuffer();
     await ffmpeg.writeFile(inputFileName, new Uint8Array(buffer));
@@ -269,9 +348,13 @@ export async function processVideoWithFFmpeg(
 
     const audioKbps = settings.audio === 'aac-128' ? 128 : 192;
     const targetShortSide = Math.min(targetDims.width, targetDims.height);
+    const canTryCopyAudio =
+      settings.audio === 'copy' &&
+      sourceMeta.container !== 'WebM' &&
+      sourceMeta.container !== '3GP';
 
-    const buildArgs = (codec: 'h264' | 'h265'): string[] => {
-      const args: string[] = ['-i', inputFileName];
+    const buildArgs = (codec: 'h264' | 'h265', forceAac = false): string[] => {
+      const args: string[] = ['-i', inputFileName, '-threads', '1'];
       const filters: string[] = [];
 
       // Only apply denoise/sharpen/contrast if explicitly enabled (default 'off' alters ZERO image characteristics)
@@ -310,8 +393,9 @@ export async function processVideoWithFFmpeg(
       }
 
       if (codec === 'h265') {
-        args.push('-c:v', 'libx265', '-tag:v', 'hvc1');
+        args.push('-c:v', 'libx265', '-tag:v', 'hvc1', '-preset', 'ultrafast');
       } else {
+        // -bf 0 eliminates B-frame lookahead latency in single-thread WASM so encoding & progress begin immediately
         args.push(
           '-c:v',
           'libx264',
@@ -320,17 +404,17 @@ export async function processVideoWithFFmpeg(
           '-level',
           '4.1',
           '-bf',
-          '2',
+          '0',
           '-g',
           String(effectiveFps * 2),
           '-keyint_min',
           String(effectiveFps),
+          '-preset',
+          'superfast',
         );
       }
 
       args.push(
-        '-preset',
-        'superfast',
         '-pix_fmt',
         'yuv420p',
         '-colorspace',
@@ -394,7 +478,7 @@ export async function processVideoWithFFmpeg(
         args.push('-crf', r.crf, '-maxrate', r.max, '-bufsize', r.buf);
       }
 
-      if (settings.audio === 'copy') {
+      if (!forceAac && canTryCopyAudio) {
         args.push('-c:a', 'copy');
       } else if (settings.audio === 'aac-128') {
         args.push('-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
@@ -409,34 +493,39 @@ export async function processVideoWithFFmpeg(
     let codecUsed = settings.codec === 'h265' ? 'H.265 (HEVC)' : 'H.264 (AVC)';
     let note: string | undefined;
 
+    callbacks.onProgress(10);
     callbacks.onStatus(
       settings.enhanceLevel === 'off'
         ? `Mengompres & mengenkode video (${codecUsed} · Tanpa Ubah Gambar)...`
         : `Mengoptimalkan video (${codecUsed})...`,
     );
-    let exitCode = await ffmpeg.exec(buildArgs(settings.codec));
+    let exitCode = await ffmpeg.exec(buildArgs(settings.codec, false));
 
     if (exitCode !== 0 && settings.codec === 'h265') {
       callbacks.onStatus('Codec H.265 tidak tersedia di WASM core ini, beralih ke H.264 High Profile...');
       codecUsed = 'H.264 (AVC)';
       note = 'Codec H.265 tidak didukung modul WASM ini; otomatis menggunakan H.264 High Profile agar kompatibel penuh.';
-      exitCode = await ffmpeg.exec(buildArgs('h264'));
+      maxReportedPct = 10;
+      callbacks.onProgress(10);
+      exitCode = await ffmpeg.exec(buildArgs('h264', !canTryCopyAudio));
     }
 
-    if (exitCode !== 0 && settings.audio === 'copy') {
+    if (exitCode !== 0 && canTryCopyAudio) {
       callbacks.onStatus('Menyesuaikan audio ke AAC untuk kompatibilitas MP4...');
-      const fallbackArgs = buildArgs('h264').map((a, idx, arr) =>
-        a === 'copy' && arr[idx - 1] === '-c:a' ? 'aac' : a,
-      );
-      exitCode = await ffmpeg.exec(fallbackArgs);
+      maxReportedPct = 10;
+      callbacks.onProgress(10);
+      exitCode = await ffmpeg.exec(buildArgs(codecUsed.startsWith('H.265') ? 'h265' : 'h264', true));
     }
 
     if (exitCode !== 0) {
+      const lastErrorLine =
+        recentLogs.findLast((line) => /error|invalid|failed|cannot/i.test(line)) ?? '';
       throw new Error(
-        `Proses FFmpeg berhenti dengan kode ${exitCode}. Perangkat mungkin kehabisan memori untuk video ini.`,
+        `Proses FFmpeg berhenti dengan kode ${exitCode}${lastErrorLine ? ` (${lastErrorLine.slice(0, 80)})` : ''}. Perangkat mungkin kehabisan memori untuk video ini.`,
       );
     }
 
+    callbacks.onProgress(99);
     callbacks.onStatus('Menyusun file MP4 final...');
     const outputData = await ffmpeg.readFile(outputFileName);
     const bytes = outputData instanceof Uint8Array ? outputData : new Uint8Array();
@@ -475,6 +564,7 @@ export async function processVideoWithFFmpeg(
     };
   } finally {
     ffmpeg.off('progress', progressHandler);
+    ffmpeg.off('log', logHandler);
     try {
       await ffmpeg.deleteFile(inputFileName);
     } catch {
@@ -491,7 +581,7 @@ export async function processVideoWithFFmpeg(
 /**
  * Hybrid Encoder & Lossless Remuxer:
  * - For `remux`: tries Mediabunny packet-copy remuxing first, falls back to FFmpeg `-c copy`.
- * - For `optimize`: tries hardware WebCodecs GPU pipeline first, falls back to tuned FFmpeg WASM CRF/Target-Size.
+ * - For `optimize`: tries WebCodecs pipeline first (with init/stall watchdog), falls back cleanly to FFmpeg WASM.
  */
 export async function optimizeVideoFast(
   sourceFile: File,
@@ -510,7 +600,7 @@ export async function optimizeVideoFast(
         throw new Error('Pemrosesan dibatalkan oleh pengguna.');
       }
       callbacks.onStatus('Beralih ke remux FFmpeg WebAssembly lokal...');
-      callbacks.onProgress(5);
+      callbacks.onProgress(4);
       return remuxVideoWithFFmpeg(sourceFile, sourceMeta, callbacks);
     }
   }
@@ -522,8 +612,8 @@ export async function optimizeVideoFast(
       if (err instanceof Error && err.message === 'CANCELLED_BY_USER') {
         throw new Error('Pemrosesan dibatalkan oleh pengguna.');
       }
-      callbacks.onStatus('Beralih ke engine FFmpeg WebAssembly lokal...');
-      callbacks.onProgress(0);
+      callbacks.onStatus('Encoder browser belum siap/terhambat, beralih ke FFmpeg WebAssembly lokal...');
+      callbacks.onProgress(3);
     }
   }
 

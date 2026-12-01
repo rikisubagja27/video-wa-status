@@ -24,8 +24,10 @@ import {
 } from './videoMath';
 
 let activeConversion: Conversion | null = null;
+let userCancelledFlag = false;
 
 export function cancelWebCodecsConversion(): void {
+  userCancelledFlag = true;
   if (activeConversion) {
     activeConversion.cancel().catch(() => {});
     activeConversion = null;
@@ -45,6 +47,76 @@ function buildOutputFilename(originalName: string, suffix = 'WA_HD'): string {
   const base = originalName.replace(/\.[^.]+$/, '') || 'wa-status-video';
   const safeBase = base.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
   return `${safeBase}_${suffix}.mp4`;
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorCode: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(errorCode));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function executeWithStallWatchdog(
+  conversion: Conversion,
+  callbacks: {onProgress: (percent: number) => void},
+  startPercent: number,
+  initialTimeoutMs = 12_000,
+  idleTimeoutMs = 25_000,
+): Promise<void> {
+  let highestPercent = startPercent;
+  let sawFirstFrameProgress = false;
+  let lastProgressTimestamp = performance.now();
+  let stalledError: Error | null = null;
+
+  conversion.onProgress = (p: number) => {
+    if (!Number.isFinite(p)) return;
+    if (p > 0) {
+      sawFirstFrameProgress = true;
+      lastProgressTimestamp = performance.now();
+    }
+    const mapped = Math.round(startPercent + p * (99 - startPercent));
+    const clamped = Math.max(highestPercent, Math.min(99, mapped));
+    if (clamped > highestPercent) {
+      highestPercent = clamped;
+      callbacks.onProgress(clamped);
+    }
+  };
+
+  const watchdogId = window.setInterval(() => {
+    const now = performance.now();
+    const elapsedSinceLast = now - lastProgressTimestamp;
+    const limit = sawFirstFrameProgress ? idleTimeoutMs : initialTimeoutMs;
+    if (elapsedSinceLast >= limit) {
+      stalledError = new Error('WEBCODECS_STALLED');
+      window.clearInterval(watchdogId);
+      conversion.cancel().catch(() => {});
+    }
+  }, 1000);
+
+  try {
+    await conversion.execute();
+    if (stalledError) {
+      throw stalledError;
+    }
+  } catch (err) {
+    if (stalledError) {
+      throw stalledError;
+    }
+    throw err;
+  } finally {
+    window.clearInterval(watchdogId);
+  }
 }
 
 function resolveVideoQualityObject(
@@ -76,11 +148,11 @@ function resolveVideoQualityObject(
       targetShortSide,
       codec === 'hevc' ? 'h265' : 'h264',
     );
-    const quantizer = codec === 'hevc' ? crf.crfH265 : crf.crfH264;
-    // Passes quantizer (CRF-style constant quality) with VBR bitrate fallback when quantizer isn't exposed on AVC hardware
+    // Standard variable-bitrate target avoids WebCodecs bitrateMode:'quantizer' hangs on AVC/HEVC encoders
+    const fpsFactor = fps >= 50 ? 1.28 : 1.0;
+    const crfBitrateBps = Math.round(crf.fallbackVideoKbps * fpsFactor * 1000);
     return new Quality({
-      quantizer,
-      bitrate: crf.fallbackVideoKbps * 1000,
+      bitrate: crfBitrateBps,
       bitrateMode: 'variable',
     });
   }
@@ -116,6 +188,7 @@ export async function remuxVideoWithMediabunny(
     onStatus: (message: string) => void;
   },
 ): Promise<OptimizationResult> {
+  userCancelledFlag = false;
   const startedAt = performance.now();
   callbacks.onStatus('Menyalin paket video & audio asli ke kontainer MP4 (Remux 0% loss)...');
   callbacks.onProgress(5);
@@ -131,33 +204,35 @@ export async function remuxVideoWithMediabunny(
       target: new BufferTarget(),
     });
 
-    const conversion = await Conversion.init({
-      input,
-      output,
-      showWarnings: false,
-      video: {
-        forceTranscode: false,
-      },
-      audio: {
-        forceTranscode: false,
-      },
-    });
+    const conversion = await withTimeout(
+      Conversion.init({
+        input,
+        output,
+        showWarnings: false,
+        video: {
+          forceTranscode: false,
+        },
+        audio: {
+          forceTranscode: false,
+        },
+      }),
+      12_000,
+      'REMUX_TIMEOUT',
+    );
 
-    if (!conversion.isValid) {
-      throw new Error('REMUX_INCOMPATIBLE');
+    if (userCancelledFlag) {
+      await conversion.cancel().catch(() => {});
+      throw new Error('CANCELLED_BY_USER');
     }
 
-    // Verify no video track got forced to transcode or dropped
-    if (conversion.discardedTracks.length > 0) {
+    if (!conversion.isValid || conversion.discardedTracks.length > 0) {
       throw new Error('REMUX_INCOMPATIBLE');
     }
 
     activeConversion = conversion;
-    conversion.onProgress = (p) => {
-      callbacks.onProgress(Math.max(10, Math.min(99, Math.round(p * 100))));
-    };
+    callbacks.onProgress(12);
 
-    await conversion.execute();
+    await executeWithStallWatchdog(conversion, callbacks, 12, 12_000, 20_000);
     activeConversion = null;
 
     const buffer = output.target.buffer;
@@ -193,7 +268,7 @@ export async function remuxVideoWithMediabunny(
     };
   } catch (err) {
     activeConversion = null;
-    if (err instanceof ConversionCanceledError) {
+    if (userCancelledFlag || err instanceof ConversionCanceledError) {
       throw new Error('CANCELLED_BY_USER');
     }
     throw err;
@@ -215,12 +290,13 @@ export async function processVideoWithWebCodecs(
     throw new Error('WEBCODECS_UNSUPPORTED');
   }
 
+  userCancelledFlag = false;
   const startedAt = performance.now();
   const hasFilter = settings.enhanceLevel !== 'off';
   callbacks.onStatus(
     hasFilter
-      ? 'Mengaktifkan akselerasi GPU & filter restorasi (WebCodecs + WebGL2)...'
-      : 'Mengaktifkan encoder hardware GPU (Zero-Filter Visual Preservation)...',
+      ? 'Memeriksa dukungan GPU & filter restorasi (WebCodecs + WebGL2)...'
+      : 'Memeriksa dukungan encoder hardware (Zero-Filter Preservation)...',
   );
   callbacks.onProgress(2);
 
@@ -261,14 +337,21 @@ export async function processVideoWithWebCodecs(
     }
   }
 
-  const canAvc = await canEncodeVideo(targetCodec, {
+  const canTarget = await canEncodeVideo(targetCodec, {
     width: targetDims.width,
     height: targetDims.height,
   }).catch(() => false);
 
-  if (!canAvc) {
+  if (!canTarget) {
     throw new Error('WEBCODECS_UNSUPPORTED');
   }
+
+  if (userCancelledFlag) {
+    throw new Error('CANCELLED_BY_USER');
+  }
+
+  callbacks.onProgress(5);
+  callbacks.onStatus('Membaca track video & audio sumber...');
 
   const videoQuality = resolveVideoQualityObject(
     settings,
@@ -287,9 +370,23 @@ export async function processVideoWithWebCodecs(
   let enhancer: GpuFrameEnhancer | null = null;
 
   try {
-    const videoTrack = await input.getPrimaryVideoTrack();
+    const videoTrack = await withTimeout(
+      input.getPrimaryVideoTrack(),
+      8_000,
+      'WEBCODECS_TRACK_TIMEOUT',
+    );
     if (!videoTrack || !(await videoTrack.canDecode())) {
       throw new Error('WEBCODECS_UNSUPPORTED');
+    }
+
+    const audioTrack = await input.getPrimaryAudioTrack().catch(() => null);
+    const sourceAudioCodec = audioTrack ? await audioTrack.getCodec().catch(() => null) : null;
+    const canCopyAudio =
+      settings.audio === 'copy' &&
+      (sourceAudioCodec === 'aac' || sourceAudioCodec === 'mp3');
+
+    if (userCancelledFlag) {
+      throw new Error('CANCELLED_BY_USER');
     }
 
     // Only instantiate WebGL2 shader when user explicitly selects enhancement (never alter colors/contrast when 'off')
@@ -302,6 +399,9 @@ export async function processVideoWithWebCodecs(
       );
     }
 
+    callbacks.onProgress(8);
+    callbacks.onStatus('Menginisialisasi pipeline encoder WebCodecs...');
+
     const output = new Output({
       format: new Mp4OutputFormat({fastStart: 'in-memory'}),
       target: new BufferTarget(),
@@ -309,55 +409,61 @@ export async function processVideoWithWebCodecs(
 
     const audioBitrate = settings.audio === 'aac-128' ? 128_000 : 192_000;
 
-    const conversion = await Conversion.init({
-      input,
-      output,
-      showWarnings: false,
-      video: {
-        codec: targetCodec,
-        quality: videoQuality,
-        ...(enhancer
-          ? {
-              process: (sample) => enhancer!.processSample(sample),
-              processedWidth: targetDims.width,
-              processedHeight: targetDims.height,
-            }
-          : targetDims.resized
-            ? {width: targetDims.width, height: targetDims.height, fit: 'contain'}
-            : {}),
-        ...(targetFps ? {frameRate: targetFps} : {}),
-        keyFrameInterval: 2,
-        hardwareAcceleration: 'prefer-hardware',
-        forceTranscode: true,
-        allowTransformationMetadata: false,
-      },
-      // True lossless audio stream copy when 'copy' is chosen and source is MP4-compatible
-      audio:
-        settings.audio === 'copy'
+    // Note: hardwareAcceleration left on 'no-preference' per Mediabunny recommendation to avoid
+    // browser hardware-encoder deadlocks during probe & execute on Safari/Chrome/VMs.
+    const conversion = await withTimeout(
+      Conversion.init({
+        input,
+        output,
+        showWarnings: false,
+        video: {
+          codec: targetCodec,
+          quality: videoQuality,
+          ...(enhancer
+            ? {
+                process: (sample) => enhancer!.processSample(sample),
+                processedWidth: targetDims.width,
+                processedHeight: targetDims.height,
+              }
+            : targetDims.resized
+              ? {width: targetDims.width, height: targetDims.height, fit: 'contain'}
+              : {}),
+          ...(targetFps ? {frameRate: targetFps} : {}),
+          keyFrameInterval: 2,
+          hardwareAcceleration: 'no-preference',
+          forceTranscode: true,
+          allowTransformationMetadata: false,
+        },
+        audio: canCopyAudio
           ? {forceTranscode: false}
           : {
               codec: 'aac',
               quality: new Quality({bitrate: audioBitrate, bitrateMode: 'variable'}),
               numberOfChannels: 2,
             },
-    });
+      }),
+      12_000,
+      'WEBCODECS_INIT_TIMEOUT',
+    );
+
+    if (userCancelledFlag) {
+      await conversion.cancel().catch(() => {});
+      throw new Error('CANCELLED_BY_USER');
+    }
 
     if (!conversion.isValid) {
       throw new Error('WEBCODECS_UNSUPPORTED');
     }
 
     activeConversion = conversion;
-    conversion.onProgress = (p) => {
-      const pct = Math.max(3, Math.min(99, Math.round(p * 100)));
-      callbacks.onProgress(pct);
-    };
-
+    callbacks.onProgress(10);
     callbacks.onStatus(
       enhancer
         ? 'Merestorasi & mengenkode frame video di GPU...'
-        : 'Mengompres & mengenkode video via hardware GPU (warna & detail asli dipertahankan)...',
+        : 'Mengompres & mengenkode video via WebCodecs (warna & detail asli dipertahankan)...',
     );
-    await conversion.execute();
+
+    await executeWithStallWatchdog(conversion, callbacks, 10, 12_000, 25_000);
     activeConversion = null;
 
     const buffer = output.target.buffer;
@@ -394,15 +500,15 @@ export async function processVideoWithWebCodecs(
       estimatedBitrateBps,
       codecUsed:
         targetCodec === 'hevc'
-          ? `H.265 (Hardware GPU${filterTag})`
-          : `H.264 (Hardware GPU${filterTag})`,
+          ? `H.265 (WebCodecs${filterTag})`
+          : `H.264 (WebCodecs${filterTag})`,
       container: 'MP4',
       processingTimeMs: Math.round(performance.now() - startedAt),
       note,
     };
   } catch (err) {
     activeConversion = null;
-    if (err instanceof ConversionCanceledError) {
+    if (userCancelledFlag || err instanceof ConversionCanceledError) {
       throw new Error('CANCELLED_BY_USER');
     }
     throw err;

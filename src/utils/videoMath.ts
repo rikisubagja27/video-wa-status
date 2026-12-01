@@ -21,11 +21,13 @@ export function computeTargetDimensions(
   const safeW = makeEven(sourceW || 720);
   const safeH = makeEven(sourceH || 1280);
 
+  const needsEvenAdjust = safeW !== sourceW || safeH !== sourceH;
+
   if (!sourceW || !sourceH || preset === 'original') {
     return {
       width: safeW,
       height: safeH,
-      resized: false,
+      resized: needsEvenAdjust,
       downscaled: false,
       upscaled: false,
     };
@@ -41,7 +43,7 @@ export function computeTargetDimensions(
     const scaleFactor = Math.min(targetShort / shortSide, targetLong / longSide);
     const nextW = makeEven(sourceW * scaleFactor);
     const nextH = makeEven(sourceH * scaleFactor);
-    const changed = nextW !== safeW || nextH !== safeH;
+    const changed = nextW !== sourceW || nextH !== sourceH;
     return {
       width: nextW,
       height: nextH,
@@ -68,7 +70,7 @@ export function computeTargetDimensions(
     return {
       width: safeW,
       height: safeH,
-      resized: false,
+      resized: needsEvenAdjust,
       downscaled: false,
       upscaled: false,
     };

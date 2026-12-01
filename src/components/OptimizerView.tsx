@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -75,6 +75,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
   const [statusMessage, setStatusMessage] = useState('');
   const [processError, setProcessError] = useState<string | null>(null);
   const [compareTab, setCompareTab] = useState<'both' | 'before' | 'after'>('both');
+  const cancelledRef = useRef(false);
 
   useEffect(() => {
     setProcessError(null);
@@ -232,35 +233,49 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
       return;
     }
 
+    cancelledRef.current = false;
     setIsProcessing(true);
-    setProgress(0);
+    setProgress(2);
     setStatusMessage(
       settings.mode === 'remux'
         ? 'Menyiapkan remux stream copy ke MP4 (0% re-encode)...'
         : isWebCodecsSupported()
-          ? 'Mengaktifkan encoder hardware GPU perangkat...'
+          ? 'Mengaktifkan pipeline encoder WebCodecs perangkat...'
           : 'Menginisialisasi encoder FFmpeg WebAssembly lokal...',
     );
 
     try {
       const processed = await optimizeVideoFast(sourceFile, metadata, settings, {
-        onProgress: setProgress,
-        onStatus: setStatusMessage,
+        onProgress: (pct) => {
+          if (Number.isFinite(pct) && !cancelledRef.current) {
+            setProgress(Math.max(0, Math.min(100, Math.round(pct))));
+          }
+        },
+        onStatus: (msg) => {
+          if (!cancelledRef.current) {
+            setStatusMessage(msg);
+          }
+        },
       });
-      onOptimizationComplete(processed);
+      if (!cancelledRef.current) {
+        onOptimizationComplete(processed);
+      }
     } catch (err) {
       resetFFmpegInstance();
-      setProcessError(
-        err instanceof Error
-          ? `${err.message} Anda tetap dapat menggunakan Original Preserve Mode sebagai fallback aman.`
-          : 'Gagal memproses video di memori perangkat. Gunakan Original Preserve Mode sebagai fallback.',
-      );
+      if (!cancelledRef.current) {
+        setProcessError(
+          err instanceof Error
+            ? `${err.message} Anda tetap dapat menggunakan Original Preserve Mode sebagai fallback aman.`
+            : 'Gagal memproses video di memori perangkat. Gunakan Original Preserve Mode sebagai fallback.',
+        );
+      }
     } finally {
       setIsProcessing(false);
     }
   };
 
   const handleCancelProcessing = () => {
+    cancelledRef.current = true;
     resetFFmpegInstance();
     setIsProcessing(false);
     setProgress(0);

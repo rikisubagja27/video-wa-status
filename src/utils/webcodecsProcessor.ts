@@ -25,6 +25,7 @@ import {
 
 let activeConversion: Conversion | null = null;
 let userCancelledFlag = false;
+let hevcRealSupportCache: Promise<boolean> | null = null;
 
 export function cancelWebCodecsConversion(): void {
   userCancelledFlag = true;
@@ -41,6 +42,101 @@ export function isWebCodecsSupported(): boolean {
     typeof VideoDecoder !== 'undefined' &&
     typeof EncodedVideoChunk !== 'undefined'
   );
+}
+
+/**
+ * Verifies real HEVC (H.265) hardware/browser encoding by checking `canEncodeVideo('hevc')`
+ * AND flushing a single tiny test frame with a strict timeout, because several browsers report
+ * `isConfigSupported: true` for HEVC while stalling on `VideoEncoder.encode()`.
+ */
+export function checkHevcEncodeSupport(width = 1280, height = 720): Promise<boolean> {
+  if (!isWebCodecsSupported()) {
+    return Promise.resolve(false);
+  }
+  if (hevcRealSupportCache) {
+    return hevcRealSupportCache;
+  }
+
+  hevcRealSupportCache = (async () => {
+    try {
+      const mediabunnyCan = await canEncodeVideo('hevc', {
+        width: Math.max(2, width - (width % 2)),
+        height: Math.max(2, height - (height % 2)),
+      }).catch(() => false);
+      if (!mediabunnyCan) return false;
+
+      const probeW = 320;
+      const probeH = 240;
+      const codecCandidates = ['hvc1.1.6.L93.B0', 'hev1.1.6.L93.B0'];
+
+      for (const codecStr of codecCandidates) {
+        const config: VideoEncoderConfig = {
+          codec: codecStr,
+          width: probeW,
+          height: probeH,
+          bitrate: 800_000,
+          bitrateMode: 'variable',
+          hardwareAcceleration: 'no-preference',
+        };
+        const supported = await VideoEncoder.isConfigSupported(config)
+          .then((res) => Boolean(res.supported))
+          .catch(() => false);
+        if (!supported) continue;
+
+        const flushed = await new Promise<boolean>((resolve) => {
+          let settled = false;
+          let gotOutput = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            try {
+              if (encoder.state !== 'closed') encoder.close();
+            } catch {
+              // Ignore close errors
+            }
+            resolve(ok);
+          };
+
+          const timer = window.setTimeout(() => finish(false), 3000);
+
+          const encoder = new VideoEncoder({
+            output: () => {
+              gotOutput = true;
+            },
+            error: () => finish(false),
+          });
+
+          try {
+            encoder.configure(config);
+            const rgba = new Uint8Array(probeW * probeH * 4);
+            const frame = new VideoFrame(rgba, {
+              format: 'RGBA',
+              codedWidth: probeW,
+              codedHeight: probeH,
+              timestamp: 0,
+            });
+            encoder.encode(frame, {keyFrame: true});
+            frame.close();
+            encoder
+              .flush()
+              .then(() => finish(gotOutput))
+              .catch(() => finish(false));
+          } catch {
+            finish(false);
+          }
+        });
+
+        if (flushed) return true;
+      }
+
+      return false;
+    } catch {
+      return false;
+    }
+  })();
+
+  return hevcRealSupportCache;
 }
 
 function buildOutputFilename(originalName: string, suffix = 'WA_HD'): string {
@@ -277,66 +373,22 @@ export async function remuxVideoWithMediabunny(
   }
 }
 
-export async function processVideoWithWebCodecs(
+async function runSingleWebCodecsAttempt(
   sourceFile: File,
   sourceMeta: VideoMetadata,
   settings: OptimizationSettings,
+  targetCodec: 'avc' | 'hevc',
+  targetDims: {width: number; height: number; resized: boolean; upscaled: boolean},
+  targetFps: number | undefined,
+  effectiveFps: number,
+  targetShortSide: number,
+  startedAt: number,
+  note: string | undefined,
   callbacks: {
     onProgress: (percent: number) => void;
     onStatus: (message: string) => void;
   },
 ): Promise<OptimizationResult> {
-  if (!isWebCodecsSupported()) {
-    throw new Error('WEBCODECS_UNSUPPORTED');
-  }
-
-  userCancelledFlag = false;
-  const startedAt = performance.now();
-  const hasFilter = settings.enhanceLevel !== 'off';
-  callbacks.onStatus(
-    hasFilter
-      ? 'Memeriksa dukungan GPU & filter restorasi (WebCodecs + WebGL2)...'
-      : 'Memeriksa dukungan encoder hardware (Zero-Filter Preservation)...',
-  );
-  callbacks.onProgress(2);
-
-  const targetDims = computeTargetDimensions(
-    sourceMeta.width,
-    sourceMeta.height,
-    settings.quality,
-    sourceMeta.durationSec,
-  );
-
-  // Determine target FPS (never upsample)
-  let targetFps: number | undefined;
-  if (settings.fps === '30') {
-    targetFps = 30;
-  } else if (settings.fps === '60') {
-    if (!sourceMeta.fps || sourceMeta.fps >= 50) {
-      targetFps = 60;
-    }
-  } else if (settings.enforceCfr && sourceMeta.fps) {
-    targetFps = Math.min(60, Math.max(24, Math.round(sourceMeta.fps)));
-  }
-
-  const effectiveFps = targetFps ?? Math.round(sourceMeta.fps || 30);
-  const targetShortSide = Math.min(targetDims.width, targetDims.height);
-
-  let targetCodec: 'avc' | 'hevc' = settings.codec === 'h265' ? 'hevc' : 'avc';
-  let note: string | undefined;
-
-  if (targetCodec === 'hevc') {
-    const canHevc = await canEncodeVideo('hevc', {
-      width: targetDims.width,
-      height: targetDims.height,
-    }).catch(() => false);
-    if (!canHevc) {
-      targetCodec = 'avc';
-      note =
-        'Encoder hardware H.265 tidak tersedia di browser ini; otomatis menggunakan H.264 High Profile untuk kompatibilitas penuh.';
-    }
-  }
-
   const canTarget = await canEncodeVideo(targetCodec, {
     width: targetDims.width,
     height: targetDims.height,
@@ -400,7 +452,9 @@ export async function processVideoWithWebCodecs(
     }
 
     callbacks.onProgress(8);
-    callbacks.onStatus('Menginisialisasi pipeline encoder WebCodecs...');
+    callbacks.onStatus(
+      `Menginisialisasi pipeline encoder ${targetCodec === 'hevc' ? 'H.265/HEVC' : 'H.264 High'}...`,
+    );
 
     const output = new Output({
       format: new Mp4OutputFormat({fastStart: 'in-memory'}),
@@ -409,7 +463,7 @@ export async function processVideoWithWebCodecs(
 
     const audioBitrate = settings.audio === 'aac-128' ? 128_000 : 192_000;
 
-    // Note: hardwareAcceleration left on 'no-preference' per Mediabunny recommendation to avoid
+    // Leave hardwareAcceleration on 'no-preference' per Mediabunny recommendation to avoid
     // browser hardware-encoder deadlocks during probe & execute on Safari/Chrome/VMs.
     const conversion = await withTimeout(
       Conversion.init({
@@ -442,7 +496,7 @@ export async function processVideoWithWebCodecs(
               numberOfChannels: 2,
             },
       }),
-      12_000,
+      targetCodec === 'hevc' ? 8_000 : 12_000,
       'WEBCODECS_INIT_TIMEOUT',
     );
 
@@ -459,11 +513,12 @@ export async function processVideoWithWebCodecs(
     callbacks.onProgress(10);
     callbacks.onStatus(
       enhancer
-        ? 'Merestorasi & mengenkode frame video di GPU...'
-        : 'Mengompres & mengenkode video via WebCodecs (warna & detail asli dipertahankan)...',
+        ? `Merestorasi & mengenkode frame GPU (${targetCodec === 'hevc' ? 'H.265' : 'H.264'})...`
+        : `Mengompres & mengenkode video (${targetCodec === 'hevc' ? 'H.265/HEVC' : 'H.264 High'} · Tanpa Ubah Gambar)...`,
     );
 
-    await executeWithStallWatchdog(conversion, callbacks, 10, 12_000, 25_000);
+    const initialTimeout = targetCodec === 'hevc' ? 7_000 : 12_000;
+    await executeWithStallWatchdog(conversion, callbacks, 10, initialTimeout, 25_000);
     activeConversion = null;
 
     const buffer = output.target.buffer;
@@ -515,5 +570,107 @@ export async function processVideoWithWebCodecs(
   } finally {
     enhancer?.dispose();
     input.dispose();
+  }
+}
+
+export async function processVideoWithWebCodecs(
+  sourceFile: File,
+  sourceMeta: VideoMetadata,
+  settings: OptimizationSettings,
+  callbacks: {
+    onProgress: (percent: number) => void;
+    onStatus: (message: string) => void;
+  },
+): Promise<OptimizationResult> {
+  if (!isWebCodecsSupported()) {
+    throw new Error('WEBCODECS_UNSUPPORTED');
+  }
+
+  userCancelledFlag = false;
+  const startedAt = performance.now();
+  const hasFilter = settings.enhanceLevel !== 'off';
+  callbacks.onStatus(
+    hasFilter
+      ? 'Memeriksa dukungan GPU & filter restorasi (WebCodecs + WebGL2)...'
+      : 'Memeriksa dukungan encoder hardware (Zero-Filter Preservation)...',
+  );
+  callbacks.onProgress(2);
+
+  const targetDims = computeTargetDimensions(
+    sourceMeta.width,
+    sourceMeta.height,
+    settings.quality,
+    sourceMeta.durationSec,
+  );
+
+  // Determine target FPS (never upsample)
+  let targetFps: number | undefined;
+  if (settings.fps === '30') {
+    targetFps = 30;
+  } else if (settings.fps === '60') {
+    if (!sourceMeta.fps || sourceMeta.fps >= 50) {
+      targetFps = 60;
+    }
+  } else if (settings.enforceCfr && sourceMeta.fps) {
+    targetFps = Math.min(60, Math.max(24, Math.round(sourceMeta.fps)));
+  }
+
+  const effectiveFps = targetFps ?? Math.round(sourceMeta.fps || 30);
+  const targetShortSide = Math.min(targetDims.width, targetDims.height);
+
+  let targetCodec: 'avc' | 'hevc' = settings.codec === 'h265' ? 'hevc' : 'avc';
+  let note: string | undefined;
+
+  if (targetCodec === 'hevc') {
+    callbacks.onStatus('Menguji kesiapan hardware encoder H.265/HEVC di perangkat...');
+    const realHevcSupported = await checkHevcEncodeSupport(targetDims.width, targetDims.height);
+    if (!realHevcSupported) {
+      targetCodec = 'avc';
+      note =
+        'Encoder hardware H.265/HEVC tidak tersedia atau tidak aktif di browser ini; otomatis beralih ke H.264 High Profile agar proses lancar dan kompatibel penuh.';
+    }
+  }
+
+  try {
+    return await runSingleWebCodecsAttempt(
+      sourceFile,
+      sourceMeta,
+      settings,
+      targetCodec,
+      targetDims,
+      targetFps,
+      effectiveFps,
+      targetShortSide,
+      startedAt,
+      note,
+      callbacks,
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message === 'CANCELLED_BY_USER') {
+      throw err;
+    }
+    // If WebCodecs HEVC failed or stalled on this video, immediately retry WebCodecs H.264 before slow WASM fallback
+    if (targetCodec === 'hevc') {
+      callbacks.onStatus(
+        'Encoder H.265 terhenti di browser ini, langsung melanjutkan dengan WebCodecs H.264 High Profile...',
+      );
+      callbacks.onProgress(4);
+      const fallbackNote =
+        'Encoder H.265 gagal/terhambat pada video ini; otomatis diproses dengan H.264 High Profile agar cepat dan bebas macet.';
+      return await runSingleWebCodecsAttempt(
+        sourceFile,
+        sourceMeta,
+        settings,
+        'avc',
+        targetDims,
+        targetFps,
+        effectiveFps,
+        targetShortSide,
+        startedAt,
+        fallbackNote,
+        callbacks,
+      );
+    }
+    throw err;
   }
 }

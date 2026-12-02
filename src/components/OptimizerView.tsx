@@ -35,7 +35,7 @@ import {
   resetFFmpegInstance,
 } from '../utils/ffmpegProcessor';
 import {estimateEncodedBitrateAndBytes} from '../utils/videoMath';
-import {isWebCodecsSupported} from '../utils/webcodecsProcessor';
+import {checkHevcEncodeSupport, isWebCodecsSupported} from '../utils/webcodecsProcessor';
 import {
   formatBitrate,
   formatBytes,
@@ -75,6 +75,8 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
   const [statusMessage, setStatusMessage] = useState('');
   const [processError, setProcessError] = useState<string | null>(null);
   const [compareTab, setCompareTab] = useState<'both' | 'before' | 'after'>('both');
+  const [hevcSupported, setHevcSupported] = useState<boolean | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const cancelledRef = useRef(false);
 
   useEffect(() => {
@@ -82,6 +84,28 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
     setProgress(0);
     setStatusMessage('');
   }, [sourceFile]);
+
+  useEffect(() => {
+    let active = true;
+    checkHevcEncodeSupport().then((supported) => {
+      if (active) setHevcSupported(supported);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isProcessing) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isProcessing]);
 
   if (!sourceFile || !sourceUrl || !metadata) {
     return (
@@ -493,9 +517,11 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             </button>
           ) : (
             <div className="rounded-xl bg-[#101820] border border-emerald-500/30 p-4 space-y-3">
-              <div className="flex items-center justify-between text-sm">
+              <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="font-medium text-slate-200">{statusMessage}</span>
-                <span className="font-mono font-semibold text-emerald-400">{progress}%</span>
+                <span className="font-mono font-semibold text-emerald-400 shrink-0">
+                  {progress}% · {formatDuration(elapsedSec)}
+                </span>
               </div>
               <div className="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
                 <div
@@ -731,8 +757,25 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
               >
                 <option value="h264">H.264 High Profile (Kompatibel Semua WA)</option>
-                <option value="h265">H.265 / HEVC (40% Lebih Hemat Ukuran)</option>
+                <option value="h265">
+                  {hevcSupported === false
+                    ? 'H.265 / HEVC (Auto-Fallback H.264 di Browser Ini)'
+                    : 'H.265 / HEVC (Hardware Perangkat)'}
+                </option>
               </select>
+              {settings.codec === 'h265' && (
+                <p
+                  className={`text-[11px] leading-snug ${
+                    hevcSupported === false ? 'text-amber-300' : 'text-slate-400'
+                  }`}
+                >
+                  {hevcSupported === null
+                    ? 'Memeriksa dukungan hardware encoder H.265 perangkat...'
+                    : hevcSupported
+                      ? 'Hardware H.265 aktif di perangkat ini (catatan: H.264 tetap paling stabil di WhatsApp Status).'
+                      : 'Browser ini belum mendukung encoding H.265 lokal; proses otomatis beralih ke H.264 High Profile agar tidak macet.'}
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -876,9 +919,11 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
             </div>
           ) : (
             <div className="rounded-xl bg-[#101820] border border-emerald-500/30 p-4 space-y-3">
-              <div className="flex items-center justify-between text-sm">
+              <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="font-medium text-slate-200">{statusMessage}</span>
-                <span className="font-mono font-semibold text-emerald-400">{progress}%</span>
+                <span className="font-mono font-semibold text-emerald-400 shrink-0">
+                  {progress}% · {formatDuration(elapsedSec)}
+                </span>
               </div>
               <div className="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
                 <div

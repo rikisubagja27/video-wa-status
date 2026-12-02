@@ -353,7 +353,10 @@ export async function processVideoWithFFmpeg(
       sourceMeta.container !== 'WebM' &&
       sourceMeta.container !== '3GP';
 
-    const buildArgs = (codec: 'h264' | 'h265', forceAac = false): string[] => {
+    // Single-threaded @ffmpeg/core WASM (compiled with --disable-pthreads) deadlocks inside
+    // libx265's wpp/thread pool at 10%. Use libx264 High Profile safely in WASM fallback.
+    const wasmCodec: 'h264' = 'h264';
+    const buildArgs = (forceAac = false): string[] => {
       const args: string[] = ['-i', inputFileName, '-threads', '1'];
       const filters: string[] = [];
 
@@ -392,29 +395,22 @@ export async function processVideoWithFFmpeg(
         args.push('-r', String(effectiveFps));
       }
 
-      if (codec === 'h265') {
-        args.push('-c:v', 'libx265', '-tag:v', 'hvc1', '-preset', 'ultrafast');
-      } else {
-        // -bf 0 eliminates B-frame lookahead latency in single-thread WASM so encoding & progress begin immediately
-        args.push(
-          '-c:v',
-          'libx264',
-          '-profile:v',
-          'high',
-          '-level',
-          '4.1',
-          '-bf',
-          '0',
-          '-g',
-          String(effectiveFps * 2),
-          '-keyint_min',
-          String(effectiveFps),
-          '-preset',
-          'superfast',
-        );
-      }
-
+      // -bf 0 eliminates B-frame lookahead latency in single-thread WASM so encoding & progress begin immediately
       args.push(
+        '-c:v',
+        'libx264',
+        '-profile:v',
+        'high',
+        '-level',
+        '4.1',
+        '-bf',
+        '0',
+        '-g',
+        String(effectiveFps * 2),
+        '-keyint_min',
+        String(effectiveFps),
+        '-preset',
+        'superfast',
         '-pix_fmt',
         'yuv420p',
         '-colorspace',
@@ -435,16 +431,15 @@ export async function processVideoWithFFmpeg(
         const bufKbps = Math.round(targetKbps * 1.8);
         args.push(
           '-crf',
-          codec === 'h265' ? '19' : '17',
+          '17',
           '-maxrate',
           `${targetKbps}k`,
           '-bufsize',
           `${bufKbps}k`,
         );
       } else if (settings.rateControl === 'crf') {
-        const crf = resolveCrfSpecs(settings.crfPreset, targetShortSide, codec);
-        const crfVal = codec === 'h265' ? crf.crfH265 : crf.crfH264;
-        args.push('-crf', String(crfVal));
+        const crf = resolveCrfSpecs(settings.crfPreset, targetShortSide, wasmCodec);
+        args.push('-crf', String(crf.crfH264));
       } else if (settings.bitrate === 'wa-1200k') {
         args.push('-crf', '20', '-maxrate', '1350k', '-bufsize', '2700k');
       } else if (settings.bitrate === 'wa-2200k') {
@@ -467,7 +462,7 @@ export async function processVideoWithFFmpeg(
           `${bufKbps}k`,
         );
       } else if (settings.bitrate === 'auto-hd') {
-        args.push('-crf', codec === 'h265' ? '19' : '16', '-maxrate', '9M', '-bufsize', '18M');
+        args.push('-crf', '16', '-maxrate', '9M', '-bufsize', '18M');
       } else {
         const rateMap: Record<string, {crf: string; max: string; buf: string}> = {
           '6m': {crf: '17', max: '6.5M', buf: '13M'},
@@ -490,31 +485,27 @@ export async function processVideoWithFFmpeg(
       return args;
     };
 
-    let codecUsed = settings.codec === 'h265' ? 'H.265 (HEVC)' : 'H.264 (AVC)';
-    let note: string | undefined;
+    const isHevcFallback = settings.codec === 'h265';
+    const codecUsed = isHevcFallback ? 'H.264 (AVC · Auto-Fallback dari H.265)' : 'H.264 (AVC)';
+    const note = isHevcFallback
+      ? 'Encoder H.265/HEVC tidak didukung oleh hardware browser maupun FFmpeg WASM single-thread di perangkat ini; otomatis diproses menggunakan H.264 High Profile agar lancar dan kompatibel penuh di WhatsApp Status.'
+      : undefined;
 
     callbacks.onProgress(10);
     callbacks.onStatus(
-      settings.enhanceLevel === 'off'
-        ? `Mengompres & mengenkode video (${codecUsed} · Tanpa Ubah Gambar)...`
-        : `Mengoptimalkan video (${codecUsed})...`,
+      isHevcFallback
+        ? 'H.265 tidak tersedia di WASM; mengenkode cepat dengan H.264 High Profile...'
+        : settings.enhanceLevel === 'off'
+          ? `Mengompres & mengenkode video (${codecUsed} · Tanpa Ubah Gambar)...`
+          : `Mengoptimalkan video (${codecUsed})...`,
     );
-    let exitCode = await ffmpeg.exec(buildArgs(settings.codec, false));
-
-    if (exitCode !== 0 && settings.codec === 'h265') {
-      callbacks.onStatus('Codec H.265 tidak tersedia di WASM core ini, beralih ke H.264 High Profile...');
-      codecUsed = 'H.264 (AVC)';
-      note = 'Codec H.265 tidak didukung modul WASM ini; otomatis menggunakan H.264 High Profile agar kompatibel penuh.';
-      maxReportedPct = 10;
-      callbacks.onProgress(10);
-      exitCode = await ffmpeg.exec(buildArgs('h264', !canTryCopyAudio));
-    }
+    let exitCode = await ffmpeg.exec(buildArgs(false));
 
     if (exitCode !== 0 && canTryCopyAudio) {
       callbacks.onStatus('Menyesuaikan audio ke AAC untuk kompatibilitas MP4...');
       maxReportedPct = 10;
       callbacks.onProgress(10);
-      exitCode = await ffmpeg.exec(buildArgs(codecUsed.startsWith('H.265') ? 'h265' : 'h264', true));
+      exitCode = await ffmpeg.exec(buildArgs(true));
     }
 
     if (exitCode !== 0) {

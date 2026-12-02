@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {CheckCircle2, Cpu, Shield, Trash2} from 'lucide-react';
 import type {
   AppSettings,
@@ -8,7 +8,7 @@ import type {
 } from '../types/video';
 import {resetFFmpegInstance} from '../utils/ffmpegProcessor';
 import {clearTempWorkspace} from '../utils/storage';
-import {isWebCodecsSupported} from '../utils/webcodecsProcessor';
+import {checkHevcEncodeSupport, isWebCodecsSupported} from '../utils/webcodecsProcessor';
 
 interface SettingsViewProps {
   appSettings: AppSettings;
@@ -24,6 +24,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearMemoryAndCache,
 }) => {
   const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
+  const [hevcSupported, setHevcSupported] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    checkHevcEncodeSupport().then((supported) => {
+      if (active) setHevcSupported(supported);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleCleanup = async () => {
     resetFFmpegInstance();
@@ -133,8 +144,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
             >
               <option value="h264">H.264 / AVC (Direkomendasikan)</option>
-              <option value="h265">H.265 / HEVC</option>
+              <option value="h265">H.265 / HEVC (Bila Hardware Mendukung)</option>
             </select>
+            {appSettings.defaultCodec === 'h265' && hevcSupported === false && (
+              <p className="text-[11px] text-amber-300 leading-snug">
+                Perangkat/browser ini tidak mendukung encoding H.265 lokal; proses otomatis beralih ke H.264 High Profile.
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -179,6 +195,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <dt className="text-xs text-slate-400">Akselerasi GPU WebCodecs</dt>
             <dd className="mt-1 font-medium text-emerald-300">
               {isWebCodecsSupported() ? 'Aktif (Pemrosesan Cepat Hardware)' : 'Tidak Tersedia (Pakai FFmpeg WASM)'}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-slate-400">Encoder Hardware H.265 (HEVC)</dt>
+            <dd className="mt-1 font-medium text-white">
+              {hevcSupported === null
+                ? 'Memeriksa...'
+                : hevcSupported
+                  ? 'Tersedia di Perangkat Ini'
+                  : 'Tidak Didukung Browser (Auto H.264)'}
             </dd>
           </div>
           <div>

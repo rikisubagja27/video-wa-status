@@ -71,6 +71,8 @@ export default function App() {
 
   const [optimizerSettings, setOptimizerSettings] = useState<OptimizationSettings>(() => ({
     mode: 'optimize',
+    targetPlatform: 'whatsapp',
+    stripMetadata: true,
     quality: 'original',
     codec: loadAppSettings().defaultCodec,
     audio: 'copy',
@@ -141,6 +143,8 @@ export default function App() {
         setMetadata(meta);
         setOptimizerSettings({
           mode: rec.recommendedMode,
+          targetPlatform: 'whatsapp',
+          stripMetadata: true,
           quality: rec.recommendedPreset,
           codec: rec.recommendedCodec,
           audio: rec.recommendedAudio,
@@ -182,7 +186,7 @@ export default function App() {
     resetFFmpegInstance();
   }, [optimizationResult, sourceUrl]);
 
-  const handleGoToOptimizer = (mode: 'preserve' | 'optimize') => {
+  const handleGoToOptimizer = (mode: 'preserve' | 'remux' | 'optimize') => {
     setOptimizerSettings((prev) => ({...prev, mode}));
     setActiveTab('optimizer');
   };
@@ -341,10 +345,13 @@ export default function App() {
                 metadata={metadata}
                 recommendation={recommendation}
                 capabilities={capabilities}
+                settings={optimizerSettings}
+                result={optimizationResult}
                 isInspecting={isInspecting}
                 inspectError={inspectError}
                 onSelectFile={handleSelectFile}
                 onClearFile={handleClearFile}
+                onOptimizationComplete={handleOptimizationComplete}
                 onGoToOptimizer={handleGoToOptimizer}
               />
             )}

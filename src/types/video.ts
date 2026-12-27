@@ -2,6 +2,8 @@ export type TabId = 'home' | 'optimizer' | 'history' | 'guide' | 'settings';
 
 export type EncodeMode = 'preserve' | 'remux' | 'optimize';
 
+export type TargetPlatform = 'whatsapp' | 'reels-tiktok';
+
 export type QualityPreset =
   | 'wa-sweetspot'
   | 'restore-hd'
@@ -34,6 +36,49 @@ export type FpsOption = 'original' | '30' | '60';
 
 export type EnhanceLevel = 'off' | 'balanced' | 'strong';
 
+export type CheckStatus = 'pass' | 'warn' | 'fail';
+
+export interface ContainerCheckItem {
+  id: string;
+  label: string;
+  value: string;
+  status: CheckStatus;
+  detail: string;
+}
+
+export interface PlatformAuditReport {
+  platform: TargetPlatform;
+  score: number;
+  label: string;
+  summary: string;
+  checks: ContainerCheckItem[];
+  needsContainerRepair: boolean;
+  needsTranscode: boolean;
+}
+
+export interface ContainerAudit {
+  majorBrand: string | null;
+  compatibleBrands: string[];
+  topLevelBoxes: string[];
+  moovOffset: number | null;
+  mdatOffset: number | null;
+  isFastStart: boolean | null;
+  encoderTag: string | null;
+  videoCodecFull: string | null;
+  audioCodecFull: string | null;
+  audioSampleRate: number | null;
+  audioChannels: number | null;
+  colorSpaceLabel: string;
+  isHdr: boolean;
+  rotation: number;
+  isVfrSuspected: boolean | null;
+  videoTrackCount: number;
+  audioTrackCount: number;
+  extraTrackCount: number;
+  hasSubtitleOrDataTrack: boolean;
+  reports: Record<TargetPlatform, PlatformAuditReport>;
+}
+
 export interface VideoMetadata {
   name: string;
   sizeBytes: number;
@@ -46,6 +91,7 @@ export interface VideoMetadata {
   codecHint: string | null;
   aspectRatioLabel: string;
   estimatedBitrateBps: number | null;
+  containerAudit?: ContainerAudit;
 }
 
 export interface DeviceCapabilities {
@@ -76,6 +122,8 @@ export interface OptimizationRecommendation {
 
 export interface OptimizationSettings {
   mode: EncodeMode;
+  targetPlatform?: TargetPlatform;
+  stripMetadata?: boolean;
   quality: QualityPreset;
   codec: VideoCodec;
   audio: AudioMode;
@@ -102,6 +150,7 @@ export interface OptimizationResult {
   container: string;
   processingTimeMs: number;
   note?: string;
+  outputAudit?: ContainerAudit;
 }
 
 export interface HistoryItem {

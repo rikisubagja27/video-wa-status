@@ -41,6 +41,7 @@ import {
   formatBytes,
   formatDuration,
 } from '../utils/videoInspector';
+import {ContainerDiffTable} from './ContainerAuditPanel';
 import {ExportActionBar} from './ExportActionBar';
 
 interface OptimizerViewProps {
@@ -502,9 +503,29 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
               Remux Kontainer MP4 (Stream Copy · 0% Quality Loss)
             </h2>
             <p className="mt-1 text-sm text-slate-300 leading-relaxed">
-              Mengemas ulang stream video (<span className="font-mono">{metadata.codecHint ?? metadata.container}</span>) dan audio asli menjadi file <span className="font-mono">.MP4 +faststart</span> tanpa melakukan decode/encode ulang. Kualitas gambar tetap 100% identik dengan aslinya dan proses selesai sangat cepat.
+              Mengemas ulang stream video (<span className="font-mono">{metadata.codecHint ?? metadata.container}</span>) dan audio asli menjadi file <span className="font-mono">.MP4 (mp42 +faststart)</span> tanpa melakukan decode/encode ulang. Kualitas gambar tetap 100% identik dengan aslinya dan proses selesai sangat cepat.
             </p>
           </div>
+
+          <label className="flex items-start gap-3 rounded-xl bg-[#101820] border border-white/10 px-4 py-3 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={isProcessing}
+              checked={settings.stripMetadata ?? true}
+              onChange={(e) =>
+                onChangeSettings({...settings, stripMetadata: e.target.checked})
+              }
+              className="mt-0.5 w-4 h-4 accent-emerald-500 rounded shrink-0 cursor-pointer"
+            />
+            <div className="text-xs">
+              <p className="font-semibold text-white">
+                Bersihkan Tag Metadata &amp; Track Ekstra (Clean Container)
+              </p>
+              <p className="mt-0.5 text-slate-400">
+                Menghapus tag encoder lama dan track timecode QuickTime agar kontainer lebih bersih untuk WhatsApp, TikTok, dan Reels.
+              </p>
+            </div>
+          </label>
 
           {!isProcessing ? (
             <button
@@ -1088,6 +1109,17 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
               </div>
             )}
           </div>
+
+          {metadata.containerAudit && result.outputAudit && (
+            <ContainerDiffTable
+              beforeAudit={metadata.containerAudit}
+              afterAudit={result.outputAudit}
+              beforeSizeBytes={metadata.sizeBytes}
+              afterSizeBytes={result.sizeBytes}
+              beforeContainer={metadata.container}
+              platform={settings.targetPlatform ?? 'whatsapp'}
+            />
+          )}
 
           {/* Comparison Metrics Table */}
           <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#101820]">

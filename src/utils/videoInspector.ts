@@ -4,6 +4,7 @@ import type {
   OptimizationRecommendation,
   VideoMetadata,
 } from '../types/video';
+import {inspectContainerAudit} from './containerInspector';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -241,6 +242,26 @@ export async function inspectVideoFile(file: File): Promise<VideoMetadata> {
     const estimatedBitrateBps =
       videoStats.duration > 0 ? Math.round((file.size * 8) / videoStats.duration) : null;
 
+    const container = detectContainer(file);
+    const containerAudit = await inspectContainerAudit(file, {
+      width: videoStats.width,
+      height: videoStats.height,
+      durationSec: videoStats.duration,
+      fps: probe.fps,
+      container,
+      codecHint: probe.codecHint,
+      estimatedBitrateBps,
+    }).catch(() => undefined);
+
+    const resolvedCodecHint =
+      probe.codecHint ??
+      (containerAudit?.videoCodecFull?.toLowerCase().startsWith('avc')
+        ? 'H.264 (AVC)'
+        : containerAudit?.videoCodecFull?.toLowerCase().startsWith('hvc') ||
+            containerAudit?.videoCodecFull?.toLowerCase().startsWith('hev')
+          ? 'H.265 (HEVC)'
+          : containerAudit?.videoCodecFull ?? null);
+
     return {
       name: file.name,
       sizeBytes: file.size,
@@ -249,10 +270,11 @@ export async function inspectVideoFile(file: File): Promise<VideoMetadata> {
       height: videoStats.height,
       fps: probe.fps,
       mimeType: file.type || 'video/mp4',
-      container: detectContainer(file),
-      codecHint: probe.codecHint,
+      container,
+      codecHint: resolvedCodecHint,
       aspectRatioLabel: computeAspectRatioLabel(videoStats.width, videoStats.height),
       estimatedBitrateBps,
+      containerAudit,
     };
   } finally {
     URL.revokeObjectURL(objectUrl);

@@ -17,6 +17,7 @@ import {
   processVideoWithWebCodecs,
   remuxVideoWithMediabunny,
 } from './webcodecsProcessor';
+import {inspectContainerAudit} from './containerInspector';
 
 export {computeTargetDimensions, computeWhatsAppSweetSpotKbps} from './videoMath';
 
@@ -166,6 +167,7 @@ export async function remuxVideoWithFFmpeg(
     onProgress: (percent: number) => void;
     onStatus: (message: string) => void;
   },
+  options: {stripMetadata?: boolean} = {},
 ): Promise<OptimizationResult> {
   const startedAt = performance.now();
   callbacks.onProgress(4);
@@ -183,15 +185,28 @@ export async function remuxVideoWithFFmpeg(
     await ffmpeg.writeFile(inputFileName, new Uint8Array(buffer));
     callbacks.onProgress(35);
 
+    const commonRepairFlags = [
+      '-fflags',
+      '+genpts',
+      '-map',
+      '0:v:0',
+      '-map',
+      '0:a:0?',
+      ...(options.stripMetadata ? ['-map_metadata', '-1'] : []),
+      '-brand',
+      'mp42',
+      '-movflags',
+      '+faststart',
+      '-y',
+      outputFileName,
+    ];
+
     let exitCode = await ffmpeg.exec([
       '-i',
       inputFileName,
       '-c',
       'copy',
-      '-movflags',
-      '+faststart',
-      '-y',
-      outputFileName,
+      ...commonRepairFlags,
     ]);
 
     let audioNote = '';
@@ -207,10 +222,9 @@ export async function remuxVideoWithFFmpeg(
         'aac',
         '-b:a',
         '192k',
-        '-movflags',
-        '+faststart',
-        '-y',
-        outputFileName,
+        '-ar',
+        '48000',
+        ...commonRepairFlags,
       ]);
       audioNote = ' (audio dikonversi ke AAC agar kompatibel MP4)';
     }
@@ -481,7 +495,19 @@ export async function processVideoWithFFmpeg(
         args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2');
       }
 
-      args.push('-movflags', '+faststart', '-y', outputFileName);
+      args.push(
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0?',
+        ...(settings.stripMetadata ? ['-map_metadata', '-1'] : []),
+        '-brand',
+        'mp42',
+        '-movflags',
+        '+faststart',
+        '-y',
+        outputFileName,
+      );
       return args;
     };
 
@@ -574,6 +600,26 @@ export async function processVideoWithFFmpeg(
  * - For `remux`: tries Mediabunny packet-copy remuxing first, falls back to FFmpeg `-c copy`.
  * - For `optimize`: tries WebCodecs pipeline first (with init/stall watchdog), falls back cleanly to FFmpeg WASM.
  */
+async function attachOutputAudit(
+  result: OptimizationResult,
+  sourceMeta: VideoMetadata,
+): Promise<OptimizationResult> {
+  try {
+    const outputAudit = await inspectContainerAudit(result.file, {
+      width: result.width,
+      height: result.height,
+      durationSec: result.durationSec || sourceMeta.durationSec,
+      fps: sourceMeta.fps,
+      container: 'MP4',
+      codecHint: result.codecUsed,
+      estimatedBitrateBps: result.estimatedBitrateBps,
+    });
+    return {...result, outputAudit};
+  } catch {
+    return result;
+  }
+}
+
 export async function optimizeVideoFast(
   sourceFile: File,
   sourceMeta: VideoMetadata,
@@ -584,21 +630,26 @@ export async function optimizeVideoFast(
   },
 ): Promise<OptimizationResult> {
   if (settings.mode === 'remux') {
+    let remuxResult: OptimizationResult;
     try {
-      return await remuxVideoWithMediabunny(sourceFile, sourceMeta, callbacks);
+      remuxResult = await remuxVideoWithMediabunny(sourceFile, sourceMeta, callbacks);
     } catch (err) {
       if (err instanceof Error && err.message === 'CANCELLED_BY_USER') {
         throw new Error('Pemrosesan dibatalkan oleh pengguna.');
       }
       callbacks.onStatus('Beralih ke remux FFmpeg WebAssembly lokal...');
       callbacks.onProgress(4);
-      return remuxVideoWithFFmpeg(sourceFile, sourceMeta, callbacks);
+      remuxResult = await remuxVideoWithFFmpeg(sourceFile, sourceMeta, callbacks, {
+        stripMetadata: settings.stripMetadata,
+      });
     }
+    return attachOutputAudit(remuxResult, sourceMeta);
   }
 
+  let result: OptimizationResult | null = null;
   if (isWebCodecsSupported()) {
     try {
-      return await processVideoWithWebCodecs(sourceFile, sourceMeta, settings, callbacks);
+      result = await processVideoWithWebCodecs(sourceFile, sourceMeta, settings, callbacks);
     } catch (err) {
       if (err instanceof Error && err.message === 'CANCELLED_BY_USER') {
         throw new Error('Pemrosesan dibatalkan oleh pengguna.');
@@ -608,5 +659,8 @@ export async function optimizeVideoFast(
     }
   }
 
-  return processVideoWithFFmpeg(sourceFile, sourceMeta, settings, callbacks);
+  if (!result) {
+    result = await processVideoWithFFmpeg(sourceFile, sourceMeta, settings, callbacks);
+  }
+  return attachOutputAudit(result, sourceMeta);
 }

@@ -1,25 +1,34 @@
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
+  CheckCircle2,
+  Cpu,
   Film,
   FolderOpen,
+  Layers,
   Lock,
   Sliders,
-  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type {
   DeviceCapabilities,
   OptimizationRecommendation,
+  OptimizationResult,
+  OptimizationSettings,
+  TargetPlatform,
   VideoMetadata,
 } from '../types/video';
+import {optimizeVideoFast, resetFFmpegInstance} from '../utils/ffmpegProcessor';
+import {isWebCodecsSupported} from '../utils/webcodecsProcessor';
 import {
   formatBitrate,
   formatBytes,
   formatDuration,
 } from '../utils/videoInspector';
 import {BrandLogo} from './BrandLogo';
+import {ContainerAuditPanel, ContainerDiffTable} from './ContainerAuditPanel';
 import {ExportActionBar} from './ExportActionBar';
 
 interface HomeViewProps {
@@ -28,11 +37,14 @@ interface HomeViewProps {
   metadata: VideoMetadata | null;
   recommendation: OptimizationRecommendation | null;
   capabilities: DeviceCapabilities;
+  settings: OptimizationSettings;
+  result: OptimizationResult | null;
   isInspecting: boolean;
   inspectError: string | null;
   onSelectFile: (file: File) => void;
   onClearFile: () => void;
-  onGoToOptimizer: (mode: 'preserve' | 'optimize') => void;
+  onOptimizationComplete: (res: OptimizationResult) => void;
+  onGoToOptimizer: (mode: 'preserve' | 'remux' | 'optimize') => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -41,14 +53,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
   metadata,
   recommendation,
   capabilities,
+  settings,
+  result,
   isInspecting,
   inspectError,
   onSelectFile,
   onClearFile,
+  onOptimizationComplete,
   onGoToOptimizer,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cancelledRef = useRef(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [platform, setPlatform] = useState<TargetPlatform>('whatsapp');
+  const [stripMetadata, setStripMetadata] = useState(true);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [processError, setProcessError] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    setProcessError(null);
+    setProgress(0);
+    setStatusMessage('');
+  }, [sourceFile]);
+
+  useEffect(() => {
+    if (!isProcessing) {
+      setElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isProcessing]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -71,6 +112,110 @@ export const HomeView: React.FC<HomeViewProps> = ({
     fileInputRef.current?.click();
   };
 
+  const runQuickAction = async (action: 'remux' | 'transcode') => {
+    if (!sourceFile || !metadata) return;
+    if (!isWebCodecsSupported() && !capabilities.supportsWasm) {
+      setProcessError(
+        'Browser ini tidak mendukung WebCodecs maupun WebAssembly. Gunakan tombol Bagikan Video Asli.',
+      );
+      return;
+    }
+
+    const shortSide = Math.min(metadata.width, metadata.height);
+    const keepOriginalFps = !metadata.fps || metadata.fps <= 35;
+
+    const jobSettings: OptimizationSettings =
+      action === 'remux'
+        ? {
+            ...settings,
+            mode: 'remux',
+            targetPlatform: platform,
+            stripMetadata,
+          }
+        : platform === 'reels-tiktok'
+          ? {
+              mode: 'optimize',
+              targetPlatform: 'reels-tiktok',
+              stripMetadata,
+              quality: shortSide > 1080 ? '1080p' : 'original',
+              codec: 'h264',
+              audio: 'aac-192',
+              rateControl: 'vbr',
+              targetSizeMb: 14,
+              crfPreset: 'lossless-visual',
+              bitrate: '8m',
+              fps: keepOriginalFps ? 'original' : '30',
+              enforceCfr: true,
+              lanczosSharpen: false,
+              enhanceLevel: 'off',
+            }
+          : {
+              mode: 'optimize',
+              targetPlatform: 'whatsapp',
+              stripMetadata,
+              quality: shortSide > 1080 ? '1080p' : 'original',
+              codec: 'h264',
+              audio: metadata.container === 'MP4' ? 'copy' : 'aac-192',
+              rateControl: 'target-size',
+              targetSizeMb: 12,
+              crfPreset: 'lossless-visual',
+              bitrate: 'wa-3200k',
+              fps: keepOriginalFps ? 'original' : '30',
+              enforceCfr: true,
+              lanczosSharpen: false,
+              enhanceLevel: 'off',
+            };
+
+    cancelledRef.current = false;
+    setProcessError(null);
+    setIsProcessing(true);
+    setProgress(2);
+    setStatusMessage(
+      action === 'remux'
+        ? 'Memperbaiki kontainer MP4 & memindahkan atom moov ke awal (0% Loss)...'
+        : `Melakukan transcode bersih untuk ${platform === 'whatsapp' ? 'WhatsApp Status HD' : 'TikTok / Reels'}...`,
+    );
+
+    try {
+      const processed = await optimizeVideoFast(sourceFile, metadata, jobSettings, {
+        onProgress: (pct) => {
+          if (Number.isFinite(pct) && !cancelledRef.current) {
+            setProgress(Math.max(0, Math.min(100, Math.round(pct))));
+          }
+        },
+        onStatus: (msg) => {
+          if (!cancelledRef.current) {
+            setStatusMessage(msg);
+          }
+        },
+      });
+      if (!cancelledRef.current) {
+        onOptimizationComplete(processed);
+      }
+    } catch (err) {
+      resetFFmpegInstance();
+      if (!cancelledRef.current) {
+        setProcessError(
+          err instanceof Error
+            ? err.message
+            : 'Gagal memproses video di memori perangkat.',
+        );
+      }
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleCancel = () => {
+    cancelledRef.current = true;
+    resetFFmpegInstance();
+    setIsProcessing(false);
+    setProgress(0);
+    setStatusMessage('Proses dibatalkan dan memori dibersihkan.');
+  };
+
+  const activeReport = metadata?.containerAudit?.reports[platform];
+
   return (
     <div className="space-y-6">
       {/* Hidden native file input supporting iPhone Photos Library & Files */}
@@ -83,7 +228,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         aria-label="Pilih file video dari Galeri atau Files"
       />
 
-      {/* Top Welcome / Brand Hero Header */}
+      {/* Hero Header */}
       <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-7">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
           <div className="space-y-3 max-w-2xl">
@@ -91,18 +236,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <BrandLogo compact />
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-              Encoder Video Lokal &amp; Kompresi Status WA Tanpa Ubah Kualitas Gambar
+              Inspeksi Metadata, Perbaikan Kontainer MP4 &amp; Transcode HD Lokal
             </h1>
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-              Encode dan kompres ukuran video ke kontainer MP4 H.264/HEVC aman WhatsApp secara lokal di perangkat Anda, remux stream 0% loss, atau pertahankan file asli tanpa merusak warna maupun ketajaman gambar.
+              Periksa struktur atom <span className="font-mono text-emerald-300">moov/mdat</span> FastStart, warna HDR/SDR, dan VFR — lalu perbaiki kontainer MP4 tanpa re-encoding (0% loss) atau transcode cerdas agar siap unggah ke WhatsApp Status, TikTok, dan Reels.
             </p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400 pt-1">
               <span className="inline-flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-emerald-400" />
-                100% Lokal di Perangkat
+                100% Lokal (Zero Upload)
               </span>
               <span aria-hidden="true">·</span>
-              <span>Tanpa Login WhatsApp</span>
+              <span>Remux FastStart 0% Loss</span>
               <span aria-hidden="true">·</span>
               <span>Siap Offline PWA</span>
             </div>
@@ -169,13 +314,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <Upload className="w-6 h-6 text-emerald-400" />
           </div>
           <h2 className="font-display text-lg font-semibold text-white">
-            Pilih Video dari Galeri Foto atau Aplikasi File
+            Drop Video atau Ketuk untuk Memilih File
           </h2>
-          <p className="mt-2 text-sm text-slate-400 max-w-md mx-auto">
-            Mendukung MP4, MOV (iPhone), M4V, WebM, dan format video lain yang kompatibel dengan Safari &amp; browser modern. Video asli tidak akan diubah saat dipilih.
+          <p className="mt-2 text-sm text-slate-400 max-w-lg mx-auto">
+            Mendukung MP4, MOV (iPhone), M4V, WebM, dan 3GP. Sistem otomatis memindai struktur atom MP4, posisi FastStart, HDR/SDR, VFR, dan kesiapan unggah platform.
           </p>
-          <div className="mt-6 inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 rounded-xl bg-[#18222B] border border-white/10 text-sm font-medium text-emerald-300">
-            Ketuk untuk Memilih Video
+          <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto text-left text-xs">
+            <div className="rounded-xl bg-[#131B22] border border-white/10 p-3.5">
+              <p className="font-semibold text-emerald-300">1. Audit Atom MP4</p>
+              <p className="mt-1 text-slate-400">Cek posisi moov/mdat, codec string, HDR, dan VFR secara real.</p>
+            </div>
+            <div className="rounded-xl bg-[#131B22] border border-white/10 p-3.5">
+              <p className="font-semibold text-emerald-300">2. Remux 0% Loss</p>
+              <p className="mt-1 text-slate-400">Perbaiki kontainer MP4 &amp; FastStart tanpa menurunkan kualitas 1 piksel pun.</p>
+            </div>
+            <div className="rounded-xl bg-[#131B22] border border-white/10 p-3.5">
+              <p className="font-semibold text-emerald-300">3. Transcode Bersih</p>
+              <p className="mt-1 text-slate-400">Normalisasi H.264 High, SDR BT.709, CFR, dan ukuran aman WA/Reels.</p>
+            </div>
           </div>
         </div>
       )}
@@ -185,154 +341,200 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="rounded-2xl bg-[#131B22] border border-white/10 p-8 text-center">
           <div className="w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
           <p className="text-sm text-slate-300">
-            Membaca metadata video secara lokal (tidak mengunggah file)...
+            Memindai metadata &amp; struktur box MP4 secara lokal...
           </p>
         </div>
       )}
 
-      {/* Loaded Video Preview + Quality Telemetry + Direct Actions */}
+      {/* Loaded Video Inspector + Quick Vague-Style Actions */}
       {sourceFile && sourceUrl && metadata && !isInspecting && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          {/* Left: Video Preview Frame */}
-          <div className="lg:col-span-5 rounded-2xl bg-[#131B22] border border-white/10 p-4 sm:p-5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-3 mb-3">
-                <h2 className="font-display text-base font-semibold text-white flex items-center gap-2">
-                  <Film className="w-4 h-4 text-emerald-400" />
-                  <span>Preview Video Asli</span>
-                </h2>
-                <span className="font-mono text-xs text-slate-400">
-                  {metadata.width}×{metadata.height}
-                </span>
-              </div>
-
-              <div className="rounded-xl overflow-hidden bg-black border border-white/10 flex items-center justify-center max-h-[460px]">
-                <video
-                  src={sourceUrl}
-                  controls
-                  playsInline
-                  preload="metadata"
-                  className="w-full max-h-[460px] object-contain"
-                />
-              </div>
-            </div>
-
-            <p className="mt-3 text-xs text-slate-400">
-              File asli dipertahankan utuh di memori sementara browser tanpa modifikasi.
-            </p>
-          </div>
-
-          {/* Right: Quality Info + Actions */}
-          <div className="lg:col-span-7 flex flex-col gap-5">
-            <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-6">
-              <div className="flex items-center justify-between gap-2 mb-4">
-                <h2 className="font-display text-base sm:text-lg font-semibold text-white">
-                  Informasi Kualitas Video
-                </h2>
-                <span className="text-xs font-mono text-emerald-400">
-                  {metadata.container}
-                </span>
-              </div>
-
-              <dl className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-4 border-t border-white/10 pt-4">
-                <div className="col-span-2 sm:col-span-4">
-                  <dt className="text-xs text-slate-400">Nama File</dt>
-                  <dd className="mt-0.5 text-sm font-medium text-slate-100 truncate">
-                    {metadata.name}
-                  </dd>
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Left: Video Preview Frame */}
+            <div className="lg:col-span-5 rounded-2xl bg-[#131B22] border border-white/10 p-4 sm:p-5 flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  <h2 className="font-display text-base font-semibold text-white flex items-center gap-2">
+                    <Film className="w-4 h-4 text-emerald-400" />
+                    <span>Preview Video Asli</span>
+                  </h2>
+                  <span className="font-mono text-xs text-slate-400">
+                    {metadata.width}×{metadata.height}
+                  </span>
                 </div>
+
+                <div className="rounded-xl overflow-hidden bg-black border border-white/10 flex items-center justify-center max-h-[420px]">
+                  <video
+                    src={sourceUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full max-h-[420px] object-contain"
+                  />
+                </div>
+              </div>
+
+              <dl className="mt-4 pt-3 border-t border-white/10 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-3 text-xs">
                 <div>
-                  <dt className="text-xs text-slate-400">Ukuran File</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-semibold text-white">
+                  <dt className="text-slate-400">Ukuran</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-white">
                     {formatBytes(metadata.sizeBytes)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-slate-400">Durasi</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-semibold text-white">
+                  <dt className="text-slate-400">Durasi</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-white">
                     {formatDuration(metadata.durationSec)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-slate-400">Resolusi</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-semibold text-white">
-                    {metadata.width}×{metadata.height}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-slate-400">Rasio Aspek</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-semibold text-white">
-                    {metadata.aspectRatioLabel}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-slate-400">Frame Rate</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-medium text-slate-200">
-                    {metadata.fps ? `${metadata.fps} fps` : 'Tidak terdeteksi'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-xs text-slate-400">Format / Codec</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-medium text-slate-200">
-                    {metadata.codecHint ?? metadata.container}
-                  </dd>
-                </div>
-                <div className="col-span-2">
-                  <dt className="text-xs text-slate-400">Estimasi Bitrate</dt>
-                  <dd className="mt-0.5 font-mono text-sm font-medium text-slate-200">
+                  <dt className="text-slate-400">Bitrate</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-slate-200">
                     {formatBitrate(metadata.estimatedBitrateBps)}
                   </dd>
                 </div>
+                <div>
+                  <dt className="text-slate-400">Rasio / FPS</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-slate-200">
+                    {metadata.aspectRatioLabel} · {metadata.fps ? `${metadata.fps}fps` : 'Auto'}
+                  </dd>
+                </div>
               </dl>
+            </div>
 
-              {recommendation && (
-                <div className="mt-5 pt-4 border-t border-white/10 space-y-2">
-                  <div className="flex items-start gap-2.5">
-                    <Sparkles className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="text-sm font-semibold text-emerald-300">
-                        {recommendation.headline}
-                      </p>
-                      <ul className="mt-1 space-y-1 text-xs text-slate-300">
-                        {recommendation.reasons.map((r, i) => (
-                          <li key={i}>· {r}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                  {recommendation.statusDurationWarning && (
-                    <p className="text-xs text-amber-300 pt-1">
-                      Catatan Status: {recommendation.statusDurationWarning}
+            {/* Right: One-Tap Vague Transcode Actions */}
+            <div className="lg:col-span-7 flex flex-col gap-5">
+              <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-lg font-semibold text-white">
+                      Aksi Cepat Perbaikan &amp; Transcode
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-400 truncate max-w-md" title={metadata.name}>
+                      {metadata.name}
                     </p>
+                  </div>
+                  {activeReport && (
+                    <span
+                      className={`font-mono text-xs font-semibold ${
+                        activeReport.score >= 90
+                          ? 'text-emerald-400'
+                          : activeReport.score >= 70
+                            ? 'text-amber-400'
+                            : 'text-rose-400'
+                      }`}
+                    >
+                      Skor {activeReport.score}%
+                    </span>
                   )}
                 </div>
-              )}
-            </section>
 
-            {/* Primary Home Action Buttons */}
-            <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row gap-3">
-                <button
-                  type="button"
-                  onClick={() => onGoToOptimizer('optimize')}
-                  className="min-h-[48px] flex-1 px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
-                >
-                  <Sliders className="w-4 h-4 shrink-0" />
-                  <span>Buka Video Encoder &amp; Kompresor</span>
-                  <ArrowRight className="w-4 h-4 shrink-0" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onGoToOptimizer('preserve')}
-                  className="min-h-[48px] px-5 py-3 rounded-xl border border-white/15 bg-[#18222B] hover:bg-[#1F2B36] text-slate-100 font-semibold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
-                >
-                  <span>Original Preserve Mode</span>
-                </button>
-              </div>
+                {recommendation && (
+                  <p className="rounded-xl bg-[#101820] border border-white/10 px-3.5 py-2.5 text-xs text-emerald-300 leading-relaxed">
+                    {activeReport?.summary ?? recommendation.headline}
+                  </p>
+                )}
 
-              <div className="pt-2 border-t border-white/10">
-                <p className="text-xs text-slate-400 mb-3">
-                  Atau ekspor langsung file asli tanpa encoding ulang:
+                <label className="flex items-start gap-3 rounded-xl bg-[#101820] border border-white/10 px-3.5 py-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isProcessing}
+                    checked={stripMetadata}
+                    onChange={(e) => setStripMetadata(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-emerald-500 rounded shrink-0 cursor-pointer"
+                  />
+                  <div className="text-xs">
+                    <p className="font-semibold text-white">
+                      Bersihkan Tag Metadata &amp; Track Ekstra (Clean Container)
+                    </p>
+                    <p className="mt-0.5 text-slate-400">
+                      Membuang tag encoder lama (<span className="font-mono">Lavf/©too</span>) dan track timecode QuickTime agar ingest platform lebih bersih.
+                    </p>
+                  </div>
+                </label>
+
+                {!isProcessing ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => runQuickAction('remux')}
+                      className="min-h-[48px] px-4 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      <Layers className="w-4 h-4 shrink-0" />
+                      <span>Perbaiki Kontainer (0% Loss)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => runQuickAction('transcode')}
+                      className="min-h-[48px] px-4 py-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 font-semibold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      <Cpu className="w-4 h-4 shrink-0" />
+                      <span>
+                        Transcode {platform === 'whatsapp' ? 'WA Status HD' : 'TikTok / Reels'}
+                      </span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-[#101820] border border-emerald-500/30 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <span className="font-medium text-slate-200">{statusMessage}</span>
+                      <span className="font-mono font-semibold text-emerald-400 shrink-0">
+                        {progress}% · {formatDuration(elapsedSec)}
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-200"
+                        style={{width: `${Math.max(4, progress)}%`}}
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleCancel}
+                        className="min-h-[38px] px-4 py-1.5 rounded-lg border border-white/10 hover:bg-white/5 text-xs text-slate-300 cursor-pointer"
+                      >
+                        Batalkan
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {processError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-xs text-amber-200 flex items-start gap-2.5"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <p>{processError}</p>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onGoToOptimizer('optimize')}
+                    className="min-h-[40px] text-xs font-semibold text-slate-300 hover:text-emerald-300 inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Sliders className="w-3.5 h-3.5" />
+                    <span>Buka Pengaturan Lanjutan Encoder</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onGoToOptimizer('preserve')}
+                    className="min-h-[40px] text-xs text-slate-400 hover:text-slate-200 transition cursor-pointer"
+                  >
+                    Mode Simpan Asli (Preserve)
+                  </button>
+                </div>
+              </section>
+
+              {/* Quick Export Original */}
+              <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 space-y-3">
+                <p className="text-xs text-slate-400">
+                  Bagikan atau simpan video asli tanpa modifikasi:
                 </p>
                 <ExportActionBar
                   file={sourceFile}
@@ -340,10 +542,85 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   isOriginalPreserve={true}
                   capabilities={capabilities}
                 />
+              </section>
+            </div>
+          </div>
+
+          {/* Inline Result + Before/After Container Audit Diff */}
+          {result && (result.mode === 'remux' || result.mode === 'optimize') && (
+            <section className="rounded-2xl bg-[#131B22] border border-emerald-500/35 p-5 sm:p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-white">
+                      {result.mode === 'remux'
+                        ? 'Kontainer MP4 Diperbaiki (0% Re-Encode)'
+                        : 'Transcode Selesai & Siap Unggah'}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      Selesai lokal dalam{' '}
+                      <span className="font-mono text-slate-200">
+                        {(result.processingTimeMs / 1000).toFixed(1)} dtk
+                      </span>{' '}
+                      · {result.codecUsed} ·{' '}
+                      <span className="font-mono text-emerald-300">
+                        {formatBytes(result.sizeBytes)}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {result.note && (
+                <p className="text-xs text-emerald-200 bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-4 py-2.5">
+                  {result.note}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-5 rounded-xl overflow-hidden bg-black border border-white/10 flex items-center justify-center max-h-[360px]">
+                  <video
+                    src={result.previewUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full max-h-[360px] object-contain"
+                  />
+                </div>
+
+                <div className="lg:col-span-7 space-y-4">
+                  {metadata.containerAudit && result.outputAudit && (
+                    <ContainerDiffTable
+                      beforeAudit={metadata.containerAudit}
+                      afterAudit={result.outputAudit}
+                      beforeSizeBytes={metadata.sizeBytes}
+                      afterSizeBytes={result.sizeBytes}
+                      beforeContainer={metadata.container}
+                      platform={platform}
+                    />
+                  )}
+                  <ExportActionBar
+                    file={result.file}
+                    labelPrefix={
+                      result.mode === 'remux' ? 'MP4 Repaired' : 'HD Transcode'
+                    }
+                    capabilities={capabilities}
+                  />
+                </div>
               </div>
             </section>
-          </div>
-        </div>
+          )}
+
+          {/* Full Container & Metadata Audit Panel */}
+          {metadata.containerAudit && (
+            <ContainerAuditPanel
+              audit={metadata.containerAudit}
+              platform={platform}
+              onChangePlatform={setPlatform}
+            />
+          )}
+        </>
       )}
     </div>
   );

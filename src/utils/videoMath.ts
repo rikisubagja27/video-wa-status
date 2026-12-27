@@ -119,14 +119,15 @@ export function computeWhatsAppSweetSpotKbps(
 ): number {
   const effectiveDuration = Math.min(Math.max(durationSec || 15, 3), 30);
   if (shortSide <= 720) {
-    const targetTotalKbits = 10.5 * 1024 * 8;
+    const targetTotalKbits = 12.0 * 1024 * 8;
     const budgetVideoKbps = Math.floor(targetTotalKbits / effectiveDuration - audioKbps);
-    return Math.max(2200, Math.min(3800, budgetVideoKbps));
+    return Math.max(2500, Math.min(4500, budgetVideoKbps));
   }
 
-  const targetTotalKbits = 13.5 * 1024 * 8;
+  // Keep under ~14.5 MB safe zone while maximizing bits-per-pixel for crisp 1080p detail
+  const targetTotalKbits = 14.2 * 1024 * 8;
   const budgetVideoKbps = Math.floor(targetTotalKbits / effectiveDuration - audioKbps);
-  return Math.max(3200, Math.min(6000, budgetVideoKbps));
+  return Math.max(3600, Math.min(7200, budgetVideoKbps));
 }
 
 export function resolveCrfSpecs(
@@ -139,32 +140,55 @@ export function resolveCrfSpecs(
   webcodecsQuality: number;
   fallbackVideoKbps: number;
 } {
-  const scaleFactor = shortSide >= 2160 ? 2.1 : shortSide >= 1080 ? 1.0 : 0.62;
-  const hevcEfficiency = codec === 'h265' ? 0.68 : 1.0;
+  const scaleFactor = shortSide >= 2160 ? 2.2 : shortSide >= 1080 ? 1.0 : 0.65;
+  const hevcEfficiency = codec === 'h265' ? 0.72 : 1.0;
 
   if (preset === 'lossless-visual') {
     return {
       crfH264: 17,
       crfH265: 19,
-      webcodecsQuality: 0.9,
-      fallbackVideoKbps: Math.round(5200 * scaleFactor * hevcEfficiency),
+      webcodecsQuality: 0.92,
+      fallbackVideoKbps: Math.round(6800 * scaleFactor * hevcEfficiency),
     };
   }
   if (preset === 'compact') {
     return {
-      crfH264: 22,
-      crfH265: 24,
-      webcodecsQuality: 0.64,
-      fallbackVideoKbps: Math.round(2400 * scaleFactor * hevcEfficiency),
+      crfH264: 21,
+      crfH265: 23,
+      webcodecsQuality: 0.68,
+      fallbackVideoKbps: Math.round(3200 * scaleFactor * hevcEfficiency),
     };
   }
-  // 'balanced' -> visually indistinguishable on mobile screens
+  // 'balanced' -> crisp detail on mobile screens without starving motion
   return {
-    crfH264: 19,
-    crfH265: 21,
-    webcodecsQuality: 0.78,
-    fallbackVideoKbps: Math.round(3500 * scaleFactor * hevcEfficiency),
+    crfH264: 18,
+    crfH265: 20,
+    webcodecsQuality: 0.82,
+    fallbackVideoKbps: Math.round(4800 * scaleFactor * hevcEfficiency),
   };
+}
+
+/**
+ * Estimates whether the chosen video bitrate will starve the resolution (bits-per-pixel)
+ * and cause visible blur/macroblocking in motion.
+ */
+export function computeQualityRiskWarning(
+  videoKbps: number,
+  width: number,
+  height: number,
+  fps: number,
+): string | null {
+  if (!videoKbps || !width || !height || !fps) return null;
+  const bpp = (videoKbps * 1000) / (width * height * Math.max(fps, 15));
+  const shortSide = Math.min(width, height);
+
+  if (bpp < 0.045) {
+    return `Bitrate ${(videoKbps / 1000).toFixed(1)} Mbps terlalu tipis untuk ${width}×${height} ${Math.round(fps)}fps (kepadatan ${bpp.toFixed(3)} bpp) sehingga adegan bergerak berisiko buram/pecah. Naikkan target ukuran ke 14 MB, pakai mode CRF, atau turunkan resolusi ke 720p.`;
+  }
+  if (shortSide >= 1080 && bpp < 0.06) {
+    return `Kepadatan bit ${(videoKbps / 1000).toFixed(1)} Mbps untuk 1080p tergolong ketat (${bpp.toFixed(3)} bpp). Jika video memiliki banyak gerakan, gunakan 14 MB, mode CRF 17, atau 720p agar lebih tajam.`;
+  }
+  return null;
 }
 
 export function estimateEncodedBitrateAndBytes(
@@ -175,7 +199,7 @@ export function estimateEncodedBitrateAndBytes(
   sourceBitrateBps?: number | null,
 ): {videoKbps: number; audioKbps: number; estimatedBytes: number} {
   const audioKbps = settings.audio === 'aac-128' ? 128 : 192;
-  let videoKbps = 3500;
+  let videoKbps = 4800;
 
   if (settings.rateControl === 'target-size') {
     videoKbps = computeBitrateForTargetSizeKbps(
@@ -194,7 +218,7 @@ export function estimateEncodedBitrateAndBytes(
     else if (settings.bitrate === '8m') videoKbps = 8000;
     else if (settings.bitrate === '12m') videoKbps = 12000;
     else if (settings.bitrate === 'auto-hd') {
-      videoKbps = targetShortSide >= 1080 ? (fps >= 50 ? 9000 : 7500) : 4500;
+      videoKbps = targetShortSide >= 1080 ? (fps >= 50 ? 11000 : 8500) : 5200;
     } else {
       videoKbps = computeWhatsAppSweetSpotKbps(durationSec, audioKbps, targetShortSide);
     }

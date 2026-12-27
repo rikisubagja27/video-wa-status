@@ -34,7 +34,10 @@ import {
   optimizeVideoFast,
   resetFFmpegInstance,
 } from '../utils/ffmpegProcessor';
-import {estimateEncodedBitrateAndBytes} from '../utils/videoMath';
+import {
+  computeQualityRiskWarning,
+  estimateEncodedBitrateAndBytes,
+} from '../utils/videoMath';
 import {checkHevcEncodeSupport, isWebCodecsSupported} from '../utils/webcodecsProcessor';
 import {
   formatBitrate,
@@ -167,6 +170,12 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
     effectiveFps,
     metadata.estimatedBitrateBps,
   );
+  const qualityRiskWarning = computeQualityRiskWarning(
+    liveEstimate.videoKbps,
+    targetPreviewDims.width,
+    targetPreviewDims.height,
+    effectiveFps,
+  );
 
   const applyRecommendedSettings = () => {
     if (!recommendation) return;
@@ -195,7 +204,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
         quality: shortSide > 1080 ? '1080p' : 'original',
         codec: 'h264',
         rateControl: 'target-size',
-        targetSizeMb: 12,
+        targetSizeMb: 14,
         fps: keepFps,
         enforceCfr: true,
         enhanceLevel: 'off',
@@ -812,13 +821,13 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 }
                 className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
               >
-                <option value="original">Pertahankan FPS Asli (Tanpa Ubah Gerakan)</option>
-                <option value="30">30 fps (CFR Stabil Status WA)</option>
+                <option value="original">Pertahankan FPS Asli (Dikunci CFR jika Smooth Motion aktif)</option>
+                <option value="30">30 fps CFR (Paling Stabil di Status WA)</option>
                 <option
                   value="60"
                   disabled={metadata.fps !== null && metadata.fps < 50}
                 >
-                  60 fps {metadata.fps !== null && metadata.fps < 50 ? '(Sumber <60fps)' : '(Butuh bitrate lebih tinggi)'}
+                  60 fps CFR {metadata.fps !== null && metadata.fps < 50 ? '(Sumber <50fps)' : '(Gerakan Paling Halus · Level 4.2)'}
                 </option>
               </select>
             </div>
@@ -925,6 +934,13 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
               </p>
             </div>
           </div>
+
+          {qualityRiskWarning && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <p>{qualityRiskWarning}</p>
+            </div>
+          )}
 
           {/* Action / Progress */}
           {!isProcessing ? (

@@ -67,6 +67,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [platform, setPlatform] = useState<TargetPlatform>('whatsapp');
   const [stripMetadata, setStripMetadata] = useState(true);
+  const [highFpsChoice, setHighFpsChoice] = useState<'60' | '30'>('60');
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMessage, setStatusMessage] = useState('');
@@ -122,7 +123,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
 
     const shortSide = Math.min(metadata.width, metadata.height);
-    const keepOriginalFps = !metadata.fps || metadata.fps <= 35;
+    const isHighFpsSource = metadata.fps !== null && metadata.fps >= 50;
+    const chosenFps = isHighFpsSource ? highFpsChoice : 'original';
 
     const jobSettings: OptimizationSettings =
       action === 'remux'
@@ -143,8 +145,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
               rateControl: 'vbr',
               targetSizeMb: 14,
               crfPreset: 'lossless-visual',
-              bitrate: '8m',
-              fps: keepOriginalFps ? 'original' : '30',
+              bitrate: shortSide >= 1080 ? '12m' : '8m',
+              fps: chosenFps,
               enforceCfr: true,
               lanczosSharpen: false,
               enhanceLevel: 'off',
@@ -156,11 +158,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
               quality: shortSide > 1080 ? '1080p' : 'original',
               codec: 'h264',
               audio: metadata.container === 'MP4' ? 'copy' : 'aac-192',
-              rateControl: 'target-size',
-              targetSizeMb: 12,
-              crfPreset: 'lossless-visual',
-              bitrate: 'wa-3200k',
-              fps: keepOriginalFps ? 'original' : '30',
+              rateControl: metadata.durationSec > 38 ? 'crf' : 'target-size',
+              targetSizeMb: 14,
+              crfPreset: 'balanced',
+              bitrate: 'wa-auto',
+              fps: chosenFps,
               enforceCfr: true,
               lanczosSharpen: false,
               enhanceLevel: 'off',
@@ -433,6 +435,40 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <p className="rounded-xl bg-[#101820] border border-white/10 px-3.5 py-2.5 text-xs text-emerald-300 leading-relaxed">
                     {activeReport?.summary ?? recommendation.headline}
                   </p>
+                )}
+
+                {metadata.fps !== null && metadata.fps >= 50 && (
+                  <div className="rounded-xl bg-[#101820] border border-white/10 p-3 space-y-2">
+                    <p className="text-xs font-semibold text-white">
+                      Kelancaran Frame Rate (Sumber {Math.round(metadata.fps)} fps Terdeteksi)
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => setHighFpsChoice('60')}
+                        className={`min-h-[40px] px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                          highFpsChoice === '60'
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                            : 'border-white/10 bg-[#131B22] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        60 fps CFR (Paling Halus)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => setHighFpsChoice('30')}
+                        className={`min-h-[40px] px-3 py-2 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                          highFpsChoice === '30'
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200'
+                            : 'border-white/10 bg-[#131B22] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        30 fps CFR (Stabil WA)
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 <label className="flex items-start gap-3 rounded-xl bg-[#101820] border border-white/10 px-3.5 py-3 cursor-pointer">

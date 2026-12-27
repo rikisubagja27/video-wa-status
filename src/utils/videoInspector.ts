@@ -343,15 +343,18 @@ export function buildRecommendation(
       ? `Durasi video ${formatDuration(meta.durationSec)} melebihi batas 30 detik per klip WhatsApp Status. WhatsApp akan memotong video secara otomatis saat diunggah.`
       : null;
 
-  // 1) Already crisp MP4 H.264 within WhatsApp Status size ceiling -> Original Preserve
+  const isVfr = meta.containerAudit?.isVfrSuspected === true;
+
+  // 1) Already crisp MP4 H.264 CFR within WhatsApp Status size ceiling -> Original Preserve
   if (
     isMP4 &&
     isH264 &&
+    !isVfr &&
     shortSide >= 720 &&
     longSide <= 1920 &&
     bitrateMbps >= 1.8 &&
-    bitrateMbps <= 4.5 &&
-    mbSize <= 14
+    bitrateMbps <= 6.5 &&
+    mbSize <= 14.5
   ) {
     return {
       recommendedMode: 'preserve',
@@ -395,27 +398,27 @@ export function buildRecommendation(
     };
   }
 
-  // 3) Low-resolution or starved input -> Restore HD
+  // 3) Low-resolution or already heavily compressed input -> preserve pixels cleanly without destructive denoising/upscaling
   const isBlurryOrLowRes =
     (shortSide > 0 && shortSide < 720) ||
     (bitrateMbps > 0 && bitrateMbps < 1.3);
 
   if (isBlurryOrLowRes) {
     return {
-      recommendedMode: 'optimize',
-      recommendedPreset: 'restore-hd',
-      recommendedCodec: 'h264',
+      recommendedMode: isMP4 && isH264 && mbSize <= 14.5 ? 'preserve' : 'remux',
+      recommendedPreset: 'original',
+      recommendedCodec: isHEVC ? 'h265' : 'h264',
       recommendedRateControl: 'crf',
-      recommendedTargetSizeMb: 12,
+      recommendedTargetSizeMb: 14,
       recommendedCrf: 'lossless-visual',
       recommendedBitrate: 'wa-3200k',
       recommendedFps: 'original',
-      recommendedAudio: 'aac-192',
-      recommendedEnhance: 'strong',
-      headline: 'Rekomendasi: Pulihkan Video Buram → 1080p HD (Deblock + CAS)',
+      recommendedAudio: 'copy',
+      recommendedEnhance: 'off',
+      headline: 'Sumber Sudah Terkompresi — Pertahankan Tanpa Re-Encode (0% Loss)',
       reasons: [
-        `Sumber video terdeteksi beresolusi/bitrate rendah (${meta.width}×${meta.height}, ${bitrateMbps > 0 ? `${bitrateMbps.toFixed(1)} Mbps` : 'terkompresi'}).`,
-        'Filter restorasi GPU menghaluskan kotak kompresi lalu menajamkan detail ke 1080p.',
+        `File sumber beresolusi/bitrate rendah (${meta.width}×${meta.height}, ${bitrateMbps > 0 ? `${bitrateMbps.toFixed(1)} Mbps` : 'terkompresi'}). Re-encoding ulang atau upscaling tidak dapat menciptakan detail asli yang hilang dan justru berisiko membuat gambar makin buram.`,
+        'Gunakan Original Preserve / Remux MP4 (0% Loss) untuk menjaga ketajaman maksimal yang masih tersisa. Anda tetap bisa memilih "Pertajam Halus (CAS GPU)" secara manual jika ingin mempertegas tepi.',
       ],
       statusDurationWarning,
     };
@@ -443,20 +446,32 @@ export function buildRecommendation(
     );
   }
 
-  const keepOriginalFps = !meta.fps || meta.fps <= 35;
+  // Keep native 60fps when duration <= 22s (plenty of bits in 14 MB for silky smooth motion);
+  // otherwise use clean 2:1 30fps CFR so every frame stays crisp without starving bitrate.
+  const keepOriginalFps =
+    !meta.fps || meta.fps <= 35 || (meta.fps >= 50 && meta.durationSec <= 22);
 
+  if (isVfr) {
+    reasons.unshift(
+      'Video sumber terdeteksi Variable Frame Rate (VFR) yang rawan patah-patah di WhatsApp. Mengunci ke Constant Frame Rate (CFR) membuat gerakan halus & audio sinkron tanpa mengubah warna/ketajaman.',
+    );
+  }
+
+  const recommendedTargetSizeMb = 14;
   return {
     recommendedMode: 'optimize',
     recommendedPreset: shortSide > 1080 ? '1080p' : 'original',
     recommendedCodec: 'h264',
     recommendedRateControl: 'target-size',
-    recommendedTargetSizeMb: 12,
+    recommendedTargetSizeMb,
     recommendedCrf: 'lossless-visual',
     recommendedBitrate: 'wa-3200k',
     recommendedFps: keepOriginalFps ? 'original' : '30',
     recommendedAudio: isMP4 || isMovOrM4v ? 'copy' : 'aac-192',
     recommendedEnhance: 'off',
-    headline: 'Rekomendasi: Kompresi Tanpa Ubah Gambar (Target 12 MB · H.264 High)',
+    headline: isVfr
+      ? 'Rekomendasi: Haluskan ke CFR + H.264 High (Tanpa Ubah Kualitas Gambar)'
+      : 'Rekomendasi: Transcode Halus & Tajam (Target 14 MB · H.264 High CFR)',
     reasons,
     statusDurationWarning,
   };

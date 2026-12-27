@@ -1,13 +1,20 @@
 import {
   ALL_FORMATS,
+  AudioSampleSink,
+  AudioSampleSource,
   BlobSource,
   BufferTarget,
   Conversion,
   ConversionCanceledError,
+  EncodedAudioPacketSource,
+  EncodedPacketSink,
   Input,
   Mp4OutputFormat,
   Output,
   Quality,
+  VideoSample,
+  VideoSampleSink,
+  VideoSampleSource,
   canEncodeVideo,
 } from 'mediabunny';
 import type {
@@ -26,6 +33,119 @@ import {
 let activeConversion: Conversion | null = null;
 let userCancelledFlag = false;
 let hevcRealSupportCache: Promise<boolean> | null = null;
+const avcHighProfileCache = new Map<string, Promise<string | null>>();
+
+function isWebKitBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  const isAppleWebKit = /AppleWebKit/i.test(ua);
+  const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|EdgiOS|OPR|Firefox|FxiOS/i.test(ua);
+  const isIOS =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return (isAppleWebKit && isSafari) || isIOS;
+}
+
+function selectAvcHighCodecCandidates(width: number, height: number, fps: number): string[] {
+  const pixels = width * height;
+  if (pixels > 1920 * 1088) {
+    return ['avc1.640033', 'avc1.640032', 'avc1.64002a']; // Level 5.1 / 5.0
+  }
+  if (fps >= 50) {
+    return ['avc1.64002a', 'avc1.640029', 'avc1.640028']; // Level 4.2 / 4.1 / 4.0
+  }
+  return ['avc1.640028', 'avc1.640029', 'avc1.64002a']; // Level 4.0 / 4.1 / 4.2
+}
+
+/**
+ * Probes whether the browser really encodes and flushes H.264 High Profile (`avc1.6400xx`)
+ * with `latencyMode: 'quality'`. Needed because Mediabunny's `Conversion` forces Constrained
+ * Baseline (`avc1.4240xx`) on all WebKit/Safari browsers, which produces noticeably blurrier output.
+ */
+function probeAvcHighProfileCodec(
+  width: number,
+  height: number,
+  fps: number,
+  targetBitrateBps: number,
+): Promise<string | null> {
+  if (!isWebCodecsSupported()) return Promise.resolve(null);
+  const cacheKey = `${width >= height ? 'L' : 'P'}_${fps >= 50 ? 60 : 30}_${Math.max(width, height) > 1920 ? '4k' : 'hd'}`;
+  const existing = avcHighProfileCache.get(cacheKey);
+  if (existing) return existing;
+
+  const probePromise = (async () => {
+    const candidates = selectAvcHighCodecCandidates(width, height, fps);
+    const probeW = 320;
+    const probeH = 240;
+
+    for (const codecStr of candidates) {
+      const config: VideoEncoderConfig = {
+        codec: codecStr,
+        width: probeW,
+        height: probeH,
+        bitrate: Math.max(800_000, Math.min(4_000_000, Math.round(targetBitrateBps))),
+        bitrateMode: 'variable',
+        latencyMode: 'quality',
+        hardwareAcceleration: 'no-preference',
+      };
+
+      const supported = await VideoEncoder.isConfigSupported(config)
+        .then((r) => Boolean(r.supported))
+        .catch(() => false);
+      if (!supported) continue;
+
+      const flushed = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        let gotOutput = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          try {
+            if (encoder.state !== 'closed') encoder.close();
+          } catch {
+            // Ignore close errors
+          }
+          resolve(ok);
+        };
+
+        const timer = window.setTimeout(() => finish(false), 2500);
+        const encoder = new VideoEncoder({
+          output: () => {
+            gotOutput = true;
+          },
+          error: () => finish(false),
+        });
+
+        try {
+          encoder.configure(config);
+          const rgba = new Uint8Array(probeW * probeH * 4);
+          const frame = new VideoFrame(rgba, {
+            format: 'RGBA',
+            codedWidth: probeW,
+            codedHeight: probeH,
+            timestamp: 0,
+          });
+          encoder.encode(frame, {keyFrame: true});
+          frame.close();
+          encoder
+            .flush()
+            .then(() => finish(gotOutput))
+            .catch(() => finish(false));
+        } catch {
+          finish(false);
+        }
+      });
+
+      if (flushed) return codecStr;
+    }
+
+    return null;
+  })();
+
+  avcHighProfileCache.set(cacheKey, probePromise);
+  return probePromise;
+}
 
 export function cancelWebCodecsConversion(): void {
   userCancelledFlag = true;
@@ -215,14 +335,14 @@ async function executeWithStallWatchdog(
   }
 }
 
-function resolveVideoQualityObject(
+function resolveVideoBitrateBps(
   settings: OptimizationSettings,
   durationSec: number,
   targetShortSide: number,
   fps: number,
   codec: 'avc' | 'hevc',
   sourceBitrateBps: number | null,
-): Quality {
+): number {
   const audioKbps = settings.audio === 'aac-128' ? 128 : 192;
 
   if (settings.rateControl === 'target-size') {
@@ -232,11 +352,12 @@ function resolveVideoQualityObject(
       audioKbps,
       sourceBitrateBps,
     );
-    return new Quality({
-      bitrate: targetKbps * 1000,
-      bitrateMode: 'variable',
-    });
+    return targetKbps * 1000;
   }
+
+  // Hardware AVC/HEVC encoders typically need ~1.3x the bitrate of software libx264 High Profile
+  // to preserve identical micro-detail and avoid soft frames.
+  const hwHeadroom = codec === 'avc' ? 1.3 : 1.15;
 
   if (settings.rateControl === 'crf') {
     const crf = resolveCrfSpecs(
@@ -244,13 +365,8 @@ function resolveVideoQualityObject(
       targetShortSide,
       codec === 'hevc' ? 'h265' : 'h264',
     );
-    // Standard variable-bitrate target avoids WebCodecs bitrateMode:'quantizer' hangs on AVC/HEVC encoders
-    const fpsFactor = fps >= 50 ? 1.28 : 1.0;
-    const crfBitrateBps = Math.round(crf.fallbackVideoKbps * fpsFactor * 1000);
-    return new Quality({
-      bitrate: crfBitrateBps,
-      bitrateMode: 'variable',
-    });
+    const fpsFactor = fps >= 50 ? 1.3 : 1.0;
+    return Math.round(crf.fallbackVideoKbps * fpsFactor * hwHeadroom * 1000);
   }
 
   // VBR Bitrate mode
@@ -262,13 +378,32 @@ function resolveVideoQualityObject(
   else if (settings.bitrate === '8m') bps = 8_000_000;
   else if (settings.bitrate === '12m') bps = 12_000_000;
   else if (settings.bitrate === 'auto-hd') {
-    bps = targetShortSide >= 1080 ? (fps >= 50 ? 9_000_000 : 7_500_000) : 4_500_000;
+    bps = targetShortSide >= 1080 ? (fps >= 50 ? 11_000_000 : 8_500_000) : 5_200_000;
   } else {
     bps = computeWhatsAppSweetSpotKbps(durationSec, audioKbps, targetShortSide) * 1000;
   }
 
+  return Math.round(bps * (settings.bitrate.startsWith('wa-') ? 1.0 : 1.15));
+}
+
+function resolveVideoQualityObject(
+  settings: OptimizationSettings,
+  durationSec: number,
+  targetShortSide: number,
+  fps: number,
+  codec: 'avc' | 'hevc',
+  sourceBitrateBps: number | null,
+): Quality {
+  const bitrate = resolveVideoBitrateBps(
+    settings,
+    durationSec,
+    targetShortSide,
+    fps,
+    codec,
+    sourceBitrateBps,
+  );
   return new Quality({
-    bitrate: bps,
+    bitrate,
     bitrateMode: 'variable',
   });
 }
@@ -451,6 +586,31 @@ async function runSingleWebCodecsAttempt(
       );
     }
 
+    const targetBitrateBps = resolveVideoBitrateBps(
+      settings,
+      sourceMeta.durationSec,
+      targetShortSide,
+      effectiveFps,
+      targetCodec,
+      sourceMeta.estimatedBitrateBps,
+    );
+
+    const isWebKitAvc = targetCodec === 'avc' && isWebKitBrowser();
+    let webKitHighCodec: string | null = null;
+    if (isWebKitAvc) {
+      callbacks.onStatus('Memeriksa dukungan H.264 High Profile di Safari/iOS...');
+      webKitHighCodec = await probeAvcHighProfileCodec(
+        targetDims.width,
+        targetDims.height,
+        effectiveFps,
+        targetBitrateBps,
+      );
+      // Avoid Mediabunny's forced Constrained Baseline (avc1.4240xx) on Safari which looks noticeably blurrier
+      if (!webKitHighCodec) {
+        throw new Error('WEBCODECS_UNSUPPORTED');
+      }
+    }
+
     callbacks.onProgress(8);
     callbacks.onStatus(
       `Menginisialisasi pipeline encoder ${targetCodec === 'hevc' ? 'H.265/HEVC' : 'H.264 High'}...`,
@@ -463,63 +623,293 @@ async function runSingleWebCodecsAttempt(
 
     const audioBitrate = settings.audio === 'aac-128' ? 128_000 : 192_000;
 
-    // Leave hardwareAcceleration on 'no-preference' per Mediabunny recommendation to avoid
-    // browser hardware-encoder deadlocks during probe & execute on Safari/Chrome/VMs.
-    const conversion = await withTimeout(
-      Conversion.init({
-        input,
-        output,
-        showWarnings: false,
-        video: {
-          codec: targetCodec,
-          quality: videoQuality,
-          ...(enhancer
-            ? {
-                process: (sample) => enhancer!.processSample(sample),
-                processedWidth: targetDims.width,
-                processedHeight: targetDims.height,
+    const snapCanonicalFps = (raw: number): number => {
+      if (raw >= 56) return 60;
+      if (raw >= 47 && raw <= 53) return 50;
+      if (raw >= 28.5 && raw <= 32) return 30;
+      if (raw >= 24.5 && raw <= 26) return 25;
+      if (raw >= 23 && raw < 24.5) return 24;
+      return Math.min(60, Math.max(24, Math.round(raw)));
+    };
+
+    let resolvedTargetFps = targetFps;
+    if (!resolvedTargetFps && settings.enforceCfr) {
+      const frMetrics = await videoTrack
+        .computeFrameRateMetrics({targetPacketCount: 120})
+        .catch(() => null);
+      if (frMetrics?.underlyingFrameRate && frMetrics.underlyingFrameRate > 10) {
+        resolvedTargetFps = snapCanonicalFps(frMetrics.underlyingFrameRate);
+      } else if (frMetrics?.bestGuessFrameRate && frMetrics.bestGuessFrameRate > 10) {
+        resolvedTargetFps = snapCanonicalFps(frMetrics.bestGuessFrameRate);
+      }
+    }
+    const cfrFps = resolvedTargetFps ?? effectiveFps;
+
+    // On WebKit/Safari with confirmed High Profile support, drive VideoSampleSource directly with
+    // explicit `fullCodecString` + `latencyMode: 'quality'` so Safari never drops to blurry Baseline.
+    if (isWebKitAvc && webKitHighCodec) {
+      const videoSource = new VideoSampleSource({
+        codec: 'avc',
+        fullCodecString: webKitHighCodec,
+        quality: videoQuality,
+        keyFrameInterval: 2,
+        latencyMode: 'quality',
+        hardwareAcceleration: 'no-preference',
+        transform:
+          !enhancer && targetDims.resized
+            ? {width: targetDims.width, height: targetDims.height, fit: 'contain'}
+            : undefined,
+      });
+
+      const rawRotation =
+        !enhancer && !targetDims.resized ? await videoTrack.getRotation().catch(() => 0) : 0;
+      const rotationToPreserve: 0 | 90 | 180 | 270 =
+        rawRotation === 90 || rawRotation === 180 || rawRotation === 270 ? rawRotation : 0;
+
+      output.addVideoTrack(videoSource, {
+        frameRate: cfrFps,
+        rotation: rotationToPreserve,
+      });
+
+      let audioCopySource: EncodedAudioPacketSource | null = null;
+      let audioTranscodeSource: AudioSampleSource | null = null;
+      if (audioTrack && canCopyAudio && sourceAudioCodec) {
+        audioCopySource = new EncodedAudioPacketSource(sourceAudioCodec);
+        output.addAudioTrack(audioCopySource);
+      } else if (audioTrack) {
+        audioTranscodeSource = new AudioSampleSource({
+          codec: 'aac',
+          quality: new Quality({bitrate: audioBitrate, bitrateMode: 'variable'}),
+        });
+        output.addAudioTrack(audioTranscodeSource);
+      }
+
+      await withTimeout(output.start(), 8_000, 'WEBCODECS_INIT_TIMEOUT');
+
+      callbacks.onProgress(10);
+      callbacks.onStatus(
+        enhancer
+          ? 'Merestorasi & mengenkode H.264 High Profile (GPU + WebGL2)...'
+          : 'Mengenkode H.264 High Profile tajam di perangkat...',
+      );
+
+      const duration = Math.max(sourceMeta.durationSec || 1, 0.1);
+      let lastPct = 10;
+      let lastActivityTs = performance.now();
+      let sawFrame = false;
+      let stalled = false;
+
+      const reportPct = (tsSec: number) => {
+        sawFrame = true;
+        lastActivityTs = performance.now();
+        if (!Number.isFinite(tsSec) || tsSec <= 0) return;
+        const mapped = Math.max(lastPct, Math.min(98, Math.round(10 + (tsSec / duration) * 88)));
+        if (mapped > lastPct) {
+          lastPct = mapped;
+          callbacks.onProgress(mapped);
+        }
+      };
+
+      const watchdog = window.setInterval(() => {
+        const limit = sawFrame ? 25_000 : 12_000;
+        if (performance.now() - lastActivityTs >= limit) {
+          stalled = true;
+          window.clearInterval(watchdog);
+          output.cancel().catch(() => {});
+        }
+      }, 1000);
+
+      try {
+        const videoSink = new VideoSampleSink(videoTrack);
+        const videoTask = (async () => {
+          const useStrictCfr = settings.enforceCfr || Boolean(resolvedTargetFps);
+          const frameDur = 1 / Math.max(15, cfrFps);
+          let firstSrcTs: number | null = null;
+          let slotIdx = 0;
+          let prevSample: VideoSample | null = null;
+
+          const emitFrame = async (src: VideoSample, outTs: number, outDur: number) => {
+            if (enhancer) {
+              const canvas = enhancer.processSample(src);
+              const enhanced = new VideoSample(canvas, {
+                timestamp: outTs,
+                duration: outDur,
+              });
+              try {
+                await videoSource.add(enhanced);
+              } finally {
+                enhanced.close();
               }
-            : targetDims.resized
-              ? {width: targetDims.width, height: targetDims.height, fit: 'contain'}
-              : {}),
-          ...(targetFps ? {frameRate: targetFps} : {}),
-          keyFrameInterval: 2,
-          hardwareAcceleration: 'no-preference',
-          forceTranscode: true,
-          allowTransformationMetadata: false,
-        },
-        audio: canCopyAudio
-          ? {forceTranscode: false}
-          : {
-              codec: 'aac',
-              quality: new Quality({bitrate: audioBitrate, bitrateMode: 'variable'}),
-              numberOfChannels: 2,
-            },
-      }),
-      targetCodec === 'hevc' ? 8_000 : 12_000,
-      'WEBCODECS_INIT_TIMEOUT',
-    );
+            } else {
+              const retimed = src.clone();
+              try {
+                retimed.setTimestamp(outTs);
+                retimed.setDuration(outDur);
+                await videoSource.add(retimed);
+              } finally {
+                retimed.close();
+              }
+            }
+          };
 
-    if (userCancelledFlag) {
-      await conversion.cancel().catch(() => {});
-      throw new Error('CANCELLED_BY_USER');
+          try {
+            for await (const sample of videoSink.samples()) {
+              if (userCancelledFlag) {
+                sample.close();
+                throw new Error('CANCELLED_BY_USER');
+              }
+              if (stalled) {
+                sample.close();
+                throw new Error('WEBCODECS_STALLED');
+              }
+              try {
+                if (!useStrictCfr) {
+                  await emitFrame(sample, sample.timestamp, sample.duration || frameDur);
+                  reportPct(sample.timestamp);
+                  continue;
+                }
+
+                if (firstSrcTs === null) {
+                  firstSrcTs = sample.timestamp;
+                }
+                const relTs = Math.max(0, sample.timestamp - firstSrcTs);
+
+                if (prevSample === null) {
+                  await emitFrame(sample, 0, frameDur);
+                  slotIdx = 1;
+                  prevSample = sample.clone();
+                  reportPct(relTs);
+                  continue;
+                }
+
+                // Fill genuine VFR stalls with exact constant-rate copies (capped per gap)
+                let fillCount = 0;
+                while (slotIdx * frameDur < relTs - frameDur * 0.5 && fillCount < 10) {
+                  await emitFrame(prevSample, slotIdx * frameDur, frameDur);
+                  slotIdx++;
+                  fillCount++;
+                }
+
+                // Emit next frame aligned on uniform CFR grid (drops extra frames cleanly on 60->30)
+                if (relTs >= slotIdx * frameDur - frameDur * 0.5) {
+                  await emitFrame(sample, slotIdx * frameDur, frameDur);
+                  slotIdx++;
+                  reportPct(relTs);
+                }
+
+                prevSample.close();
+                prevSample = sample.clone();
+              } finally {
+                sample.close();
+              }
+            }
+          } finally {
+            prevSample?.close();
+            prevSample = null;
+          }
+          videoSource.close();
+        })();
+
+        const audioTask = (async () => {
+          if (audioTrack && audioCopySource) {
+            const sink = new EncodedPacketSink(audioTrack);
+            const decoderConfig = (await audioTrack.getDecoderConfig().catch(() => null)) ?? undefined;
+            let first = true;
+            for await (const packet of sink.packets()) {
+              if (userCancelledFlag) throw new Error('CANCELLED_BY_USER');
+              if (stalled) throw new Error('WEBCODECS_STALLED');
+              await audioCopySource.add(packet, first && decoderConfig ? {decoderConfig} : undefined);
+              first = false;
+            }
+            audioCopySource.close();
+          } else if (audioTrack && audioTranscodeSource) {
+            const sink = new AudioSampleSink(audioTrack);
+            for await (const aSample of sink.samples()) {
+              if (userCancelledFlag) {
+                aSample.close();
+                throw new Error('CANCELLED_BY_USER');
+              }
+              if (stalled) {
+                aSample.close();
+                throw new Error('WEBCODECS_STALLED');
+              }
+              try {
+                await audioTranscodeSource.add(aSample);
+              } finally {
+                aSample.close();
+              }
+            }
+            audioTranscodeSource.close();
+          }
+        })();
+
+        await Promise.all([videoTask, audioTask]);
+        if (stalled) throw new Error('WEBCODECS_STALLED');
+        await output.finalize();
+      } catch (innerErr) {
+        await output.cancel().catch(() => {});
+        throw innerErr;
+      } finally {
+        window.clearInterval(watchdog);
+      }
+    } else {
+      // Standard Conversion path (Chrome/Edge/Android use High Profile + quality latencyMode by default)
+      const conversion = await withTimeout(
+        Conversion.init({
+          input,
+          output,
+          showWarnings: false,
+          video: {
+            codec: targetCodec,
+            quality: videoQuality,
+            ...(enhancer
+              ? {
+                  process: (sample) => enhancer!.processSample(sample),
+                  processedWidth: targetDims.width,
+                  processedHeight: targetDims.height,
+                }
+              : targetDims.resized
+                ? {width: targetDims.width, height: targetDims.height, fit: 'contain'}
+                : {}),
+            ...(resolvedTargetFps ? {frameRate: resolvedTargetFps} : {}),
+            keyFrameInterval: 2,
+            hardwareAcceleration: 'no-preference',
+            forceTranscode: true,
+            allowTransformationMetadata: !enhancer && !targetDims.resized,
+          },
+          audio: canCopyAudio
+            ? {forceTranscode: false}
+            : {
+                codec: 'aac',
+                quality: new Quality({bitrate: audioBitrate, bitrateMode: 'variable'}),
+                numberOfChannels: 2,
+              },
+        }),
+        targetCodec === 'hevc' ? 8_000 : 12_000,
+        'WEBCODECS_INIT_TIMEOUT',
+      );
+
+      if (userCancelledFlag) {
+        await conversion.cancel().catch(() => {});
+        throw new Error('CANCELLED_BY_USER');
+      }
+
+      if (!conversion.isValid) {
+        throw new Error('WEBCODECS_UNSUPPORTED');
+      }
+
+      activeConversion = conversion;
+      callbacks.onProgress(10);
+      callbacks.onStatus(
+        enhancer
+          ? `Merestorasi & mengenkode frame GPU (${targetCodec === 'hevc' ? 'H.265' : 'H.264 High'})...`
+          : `Mengompres & mengenkode video (${targetCodec === 'hevc' ? 'H.265/HEVC' : 'H.264 High'} · Tanpa Ubah Gambar)...`,
+      );
+
+      const initialTimeout = targetCodec === 'hevc' ? 7_000 : 12_000;
+      await executeWithStallWatchdog(conversion, callbacks, 10, initialTimeout, 25_000);
+      activeConversion = null;
     }
-
-    if (!conversion.isValid) {
-      throw new Error('WEBCODECS_UNSUPPORTED');
-    }
-
-    activeConversion = conversion;
-    callbacks.onProgress(10);
-    callbacks.onStatus(
-      enhancer
-        ? `Merestorasi & mengenkode frame GPU (${targetCodec === 'hevc' ? 'H.265' : 'H.264'})...`
-        : `Mengompres & mengenkode video (${targetCodec === 'hevc' ? 'H.265/HEVC' : 'H.264 High'} · Tanpa Ubah Gambar)...`,
-    );
-
-    const initialTimeout = targetCodec === 'hevc' ? 7_000 : 12_000;
-    await executeWithStallWatchdog(conversion, callbacks, 10, initialTimeout, 25_000);
-    activeConversion = null;
 
     const buffer = output.target.buffer;
     if (!buffer || buffer.byteLength === 0) {

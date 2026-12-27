@@ -556,13 +556,13 @@ export async function inspectContainerAudit(
         }
 
         if (frMetrics) {
-          if (frMetrics.underlyingFrameRate !== null) {
+          if (frMetrics.frameRateIsConstant) {
             isVfrSuspected = false;
-            if (!fpsFromTrack && frMetrics.underlyingFrameRate > 0) {
-              fpsFromTrack = Math.round(frMetrics.underlyingFrameRate * 100) / 100;
-            }
-          } else {
+          } else if (frMetrics.underlyingFrameRate === null || !frMetrics.frameRateIsConstant) {
             isVfrSuspected = true;
+          }
+          if (!fpsFromTrack && frMetrics.bestGuessFrameRate > 0) {
+            fpsFromTrack = Math.round(frMetrics.bestGuessFrameRate * 100) / 100;
           }
         }
       }

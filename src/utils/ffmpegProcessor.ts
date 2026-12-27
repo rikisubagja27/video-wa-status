@@ -193,6 +193,8 @@ export async function remuxVideoWithFFmpeg(
       '-map',
       '0:a:0?',
       ...(options.stripMetadata ? ['-map_metadata', '-1'] : []),
+      '-avoid_negative_ts',
+      'make_zero',
       '-brand',
       'mp42',
       '-movflags',
@@ -351,14 +353,31 @@ export async function processVideoWithFFmpeg(
       sourceMeta.durationSec,
     );
 
+    const snapCanonicalFps = (raw: number): number => {
+      if (raw >= 56) return 60;
+      if (raw >= 47 && raw <= 53) return 50;
+      if (raw >= 28.5 && raw <= 32) return 30;
+      if (raw >= 24.5 && raw <= 26) return 25;
+      if (raw >= 23 && raw < 24.5) return 24;
+      return Math.min(60, Math.max(24, Math.round(raw)));
+    };
+
+    const rawSourceFps = sourceMeta.fps && sourceMeta.fps > 10 ? sourceMeta.fps : null;
     let effectiveFps = 30;
     if (settings.fps === '60') {
-      effectiveFps = !sourceMeta.fps || sourceMeta.fps >= 50 ? 60 : Math.round(sourceMeta.fps);
+      effectiveFps = !rawSourceFps || rawSourceFps >= 50 ? 60 : snapCanonicalFps(rawSourceFps);
     } else if (settings.fps === '30') {
       effectiveFps = 30;
-    } else if (sourceMeta.fps) {
-      effectiveFps = Math.min(60, Math.max(24, Math.round(sourceMeta.fps)));
+    } else if (rawSourceFps) {
+      effectiveFps = snapCanonicalFps(rawSourceFps);
     }
+
+    const h264Level =
+      targetDims.width * targetDims.height > 1920 * 1088
+        ? '5.1'
+        : effectiveFps >= 45
+          ? '4.2'
+          : '4.1';
 
     const audioKbps = settings.audio === 'aac-128' ? 128 : 192;
     const targetShortSide = Math.min(targetDims.width, targetDims.height);
@@ -371,69 +390,81 @@ export async function processVideoWithFFmpeg(
     // libx265's wpp/thread pool at 10%. Use libx264 High Profile safely in WASM fallback.
     const wasmCodec: 'h264' = 'h264';
     const buildArgs = (forceAac = false): string[] => {
-      const args: string[] = ['-i', inputFileName, '-threads', '1'];
+      const args: string[] = ['-fflags', '+genpts', '-i', inputFileName, '-threads', '1'];
       const filters: string[] = [];
 
-      // Only apply denoise/sharpen/contrast if explicitly enabled (default 'off' alters ZERO image characteristics)
-      if (settings.enhanceLevel === 'strong') {
-        filters.push('hqdn3d=1.6:1.2:4:3');
-      }
-
+      // Only apply subtle edge sharpening if explicitly enabled (default 'off' alters ZERO image characteristics).
+      // Avoid hqdn3d spatial/temporal denoising which smears fine texture and drops PSNR sharply.
       if (targetDims.resized) {
-        const scaleFlags =
-          settings.enhanceLevel !== 'off' || settings.lanczosSharpen ? 'lanczos' : 'bicubic';
-        filters.push(`scale=${targetDims.width}:${targetDims.height}:flags=${scaleFlags}`);
+        filters.push(
+          `scale=${targetDims.width}:${targetDims.height}:flags=lanczos+accurate_rnd+full_chroma_int`,
+        );
       }
 
       if (settings.enhanceLevel === 'strong') {
-        filters.push('unsharp=5:5:0.85:3:3:0.0');
-        filters.push('eq=contrast=1.06:saturation=1.05');
+        filters.push('unsharp=5:5:0.55:3:3:0.0');
+        filters.push('eq=contrast=1.03:saturation=1.02');
       } else if (settings.enhanceLevel === 'balanced') {
-        filters.push('unsharp=5:5:0.35:3:3:0.0');
+        filters.push('unsharp=3:3:0.30:3:3:0.0');
       }
 
       if (filters.length > 0) {
         args.push('-vf', filters.join(','));
       }
 
-      if (settings.enforceCfr) {
+      if (settings.enforceCfr || settings.fps !== 'original') {
         args.push('-vsync', 'cfr');
       }
 
       if (settings.fps !== 'original') {
         const targetFps = Number(settings.fps);
-        if (!sourceMeta.fps || sourceMeta.fps >= targetFps - 1) {
+        if (!rawSourceFps || rawSourceFps >= targetFps - 1) {
           args.push('-r', String(targetFps));
+        } else if (settings.enforceCfr) {
+          args.push('-r', String(effectiveFps));
         }
-      } else if (settings.enforceCfr && sourceMeta.fps) {
+      } else if (settings.enforceCfr && rawSourceFps) {
         args.push('-r', String(effectiveFps));
       }
 
-      // -bf 0 eliminates B-frame lookahead latency in single-thread WASM so encoding & progress begin immediately
+      const isHdrSource = Boolean(sourceMeta.containerAudit?.isHdr);
+
+      // -preset veryfast -bf 2 + aq-mode=2:deblock=-1,-1 delivers sharp detail per bit with
+      // smooth B-frame motion while exact Level (4.2 for 1080p60) & 90kHz timescale prevent stutter.
       args.push(
         '-c:v',
         'libx264',
         '-profile:v',
         'high',
         '-level',
-        '4.1',
+        h264Level,
         '-bf',
-        '0',
+        '2',
         '-g',
         String(effectiveFps * 2),
         '-keyint_min',
         String(effectiveFps),
         '-preset',
-        'superfast',
+        'veryfast',
+        '-x264-params',
+        'aq-mode=2:deblock=-1,-1:scenecut=40',
         '-pix_fmt',
         'yuv420p',
-        '-colorspace',
-        'bt709',
-        '-color_primaries',
-        'bt709',
-        '-color_trc',
-        'bt709',
+        '-video_track_timescale',
+        '90000',
       );
+
+      // Only tag BT.709 when source is not HDR PQ/HLG so we don't corrupt HDR color signaling without tone-mapping.
+      if (!isHdrSource) {
+        args.push(
+          '-colorspace',
+          'bt709',
+          '-color_primaries',
+          'bt709',
+          '-color_trc',
+          'bt709',
+        );
+      }
 
       if (settings.rateControl === 'target-size') {
         const targetKbps = computeBitrateForTargetSizeKbps(
@@ -442,10 +473,10 @@ export async function processVideoWithFFmpeg(
           audioKbps,
           sourceMeta.estimatedBitrateBps,
         );
-        const bufKbps = Math.round(targetKbps * 1.8);
+        const bufKbps = Math.round(targetKbps * 2.2);
         args.push(
           '-crf',
-          '17',
+          '18',
           '-maxrate',
           `${targetKbps}k`,
           '-bufsize',
@@ -455,18 +486,18 @@ export async function processVideoWithFFmpeg(
         const crf = resolveCrfSpecs(settings.crfPreset, targetShortSide, wasmCodec);
         args.push('-crf', String(crf.crfH264));
       } else if (settings.bitrate === 'wa-1200k') {
-        args.push('-crf', '20', '-maxrate', '1350k', '-bufsize', '2700k');
+        args.push('-crf', '21', '-maxrate', '1400k', '-bufsize', '3000k');
       } else if (settings.bitrate === 'wa-2200k') {
-        args.push('-crf', '18', '-maxrate', '2400k', '-bufsize', '4800k');
+        args.push('-crf', '19', '-maxrate', '2500k', '-bufsize', '5500k');
       } else if (settings.bitrate === 'wa-3200k') {
-        args.push('-crf', '17', '-maxrate', '3400k', '-bufsize', '6800k');
+        args.push('-crf', '18', '-maxrate', '3600k', '-bufsize', '8000k');
       } else if (settings.bitrate === 'wa-auto') {
         const maxKbps = computeWhatsAppSweetSpotKbps(
           sourceMeta.durationSec,
           audioKbps,
           targetShortSide,
         );
-        const bufKbps = Math.round(maxKbps * 2);
+        const bufKbps = Math.round(maxKbps * 2.2);
         args.push(
           '-crf',
           '18',
@@ -476,12 +507,12 @@ export async function processVideoWithFFmpeg(
           `${bufKbps}k`,
         );
       } else if (settings.bitrate === 'auto-hd') {
-        args.push('-crf', '16', '-maxrate', '9M', '-bufsize', '18M');
+        args.push('-crf', '17', '-maxrate', '11M', '-bufsize', '22M');
       } else {
         const rateMap: Record<string, {crf: string; max: string; buf: string}> = {
-          '6m': {crf: '17', max: '6.5M', buf: '13M'},
-          '8m': {crf: '16', max: '8.5M', buf: '17M'},
-          '12m': {crf: '15', max: '12M', buf: '24M'},
+          '6m': {crf: '18', max: '6.5M', buf: '14M'},
+          '8m': {crf: '17', max: '8.5M', buf: '18M'},
+          '12m': {crf: '16', max: '12.5M', buf: '26M'},
         };
         const r = rateMap[settings.bitrate];
         args.push('-crf', r.crf, '-maxrate', r.max, '-bufsize', r.buf);
@@ -490,9 +521,31 @@ export async function processVideoWithFFmpeg(
       if (!forceAac && canTryCopyAudio) {
         args.push('-c:a', 'copy');
       } else if (settings.audio === 'aac-128') {
-        args.push('-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2');
+        args.push(
+          '-af',
+          'aresample=async=1:first_pts=0',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '128k',
+          '-ar',
+          '48000',
+          '-ac',
+          '2',
+        );
       } else {
-        args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2');
+        args.push(
+          '-af',
+          'aresample=async=1:first_pts=0',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          '-ar',
+          '48000',
+          '-ac',
+          '2',
+        );
       }
 
       args.push(
@@ -501,6 +554,8 @@ export async function processVideoWithFFmpeg(
         '-map',
         '0:a:0?',
         ...(settings.stripMetadata ? ['-map_metadata', '-1'] : []),
+        '-avoid_negative_ts',
+        'make_zero',
         '-brand',
         'mp42',
         '-movflags',

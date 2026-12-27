@@ -99,8 +99,8 @@ export function computeBitrateForTargetSizeKbps(
   sourceBitrateBps?: number | null,
 ): number {
   const safeDuration = Math.max(durationSec || 15, 1);
-  // Reserve 4% for MP4 container atom overhead (moov/stbl)
-  const targetTotalKbits = targetMb * 0.96 * 1024 * 8;
+  // Reserve 3% for MP4 container atom overhead (moov/stbl)
+  const targetTotalKbits = targetMb * 0.97 * 1024 * 8;
   const rawVideoKbps = Math.floor(targetTotalKbits / safeDuration - audioKbps);
 
   // Never inflate bitrate drastically above clean source bitrate
@@ -145,26 +145,26 @@ export function resolveCrfSpecs(
 
   if (preset === 'lossless-visual') {
     return {
-      crfH264: 17,
-      crfH265: 19,
-      webcodecsQuality: 0.92,
-      fallbackVideoKbps: Math.round(6800 * scaleFactor * hevcEfficiency),
+      crfH264: 16,
+      crfH265: 18,
+      webcodecsQuality: 0.94,
+      fallbackVideoKbps: Math.round(7400 * scaleFactor * hevcEfficiency),
     };
   }
   if (preset === 'compact') {
     return {
-      crfH264: 21,
-      crfH265: 23,
-      webcodecsQuality: 0.68,
-      fallbackVideoKbps: Math.round(3200 * scaleFactor * hevcEfficiency),
+      crfH264: 20,
+      crfH265: 22,
+      webcodecsQuality: 0.72,
+      fallbackVideoKbps: Math.round(3600 * scaleFactor * hevcEfficiency),
     };
   }
   // 'balanced' -> crisp detail on mobile screens without starving motion
   return {
     crfH264: 18,
     crfH265: 20,
-    webcodecsQuality: 0.82,
-    fallbackVideoKbps: Math.round(4800 * scaleFactor * hevcEfficiency),
+    webcodecsQuality: 0.85,
+    fallbackVideoKbps: Math.round(5200 * scaleFactor * hevcEfficiency),
   };
 }
 

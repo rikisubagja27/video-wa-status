@@ -17,13 +17,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         manifestFilename: 'manifest.webmanifest',
-        includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        includeManifestIcons: false,
         manifest: {
           id: '/',
           name: 'WA Status HD Pro',
@@ -59,10 +53,14 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/ffmpeg/**', '**/_headers'],
+          globIgnores: ['**/ffmpeg/**', '**/_headers', '**/_redirects'],
           navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/ffmpeg\//, /^\/api\//, /\.[a-zA-Z0-9]+$/],
           runtimeCaching: [
             {
               urlPattern: /\/ffmpeg\/.*\.(js|wasm|part\d+)$/i,

@@ -355,9 +355,9 @@ function resolveVideoBitrateBps(
     return targetKbps * 1000;
   }
 
-  // Hardware AVC/HEVC encoders typically need ~1.3x the bitrate of software libx264 High Profile
+  // Hardware AVC/HEVC encoders typically need ~1.35x the bitrate of software libx264 High Profile
   // to preserve identical micro-detail and avoid soft frames.
-  const hwHeadroom = codec === 'avc' ? 1.3 : 1.15;
+  const hwHeadroom = codec === 'avc' ? 1.35 : 1.2;
 
   if (settings.rateControl === 'crf') {
     const crf = resolveCrfSpecs(

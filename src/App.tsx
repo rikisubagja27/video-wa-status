@@ -72,18 +72,20 @@ export default function App() {
   const [optimizerSettings, setOptimizerSettings] = useState<OptimizationSettings>(() => ({
     mode: 'optimize',
     targetPlatform: 'whatsapp',
+    lookPreset: 'pro-crisp',
+    forceVerticalCanvas: true,
     stripMetadata: true,
-    quality: 'original',
-    codec: loadAppSettings().defaultCodec,
-    audio: 'copy',
-    rateControl: 'target-size',
-    targetSizeMb: 12,
-    crfPreset: 'lossless-visual',
+    quality: '1080p',
+    codec: 'h264',
+    audio: 'aac-128',
+    rateControl: 'crf',
+    targetSizeMb: 14,
+    crfPreset: 'compact',
     bitrate: loadAppSettings().defaultBitrate,
-    fps: 'original',
+    fps: '30',
     enforceCfr: true,
-    lanczosSharpen: false,
-    enhanceLevel: 'off',
+    lanczosSharpen: true,
+    enhanceLevel: 'balanced',
   }));
   const [optimizationResult, setOptimizationResult] = useState<OptimizationResult | null>(null);
 
@@ -142,20 +144,22 @@ export default function App() {
         });
         setMetadata(meta);
         setOptimizerSettings({
-          mode: rec.recommendedMode,
+          mode: rec.recommendedMode === 'remux' ? 'remux' : 'optimize',
           targetPlatform: 'whatsapp',
+          lookPreset: 'pro-crisp',
+          forceVerticalCanvas: true,
           stripMetadata: true,
-          quality: rec.recommendedPreset,
-          codec: rec.recommendedCodec,
-          audio: rec.recommendedAudio,
-          rateControl: rec.recommendedRateControl,
+          quality: '1080p',
+          codec: 'h264',
+          audio: 'aac-128',
+          rateControl: 'crf',
           targetSizeMb: rec.recommendedTargetSizeMb,
-          crfPreset: rec.recommendedCrf,
+          crfPreset: 'compact',
           bitrate: rec.recommendedBitrate,
-          fps: rec.recommendedFps,
+          fps: '30',
           enforceCfr: true,
-          lanczosSharpen: rec.recommendedEnhance !== 'off',
-          enhanceLevel: rec.recommendedEnhance,
+          lanczosSharpen: true,
+          enhanceLevel: 'balanced',
         });
       } catch (err) {
         URL.revokeObjectURL(nextUrl);

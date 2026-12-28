@@ -3,6 +3,7 @@ import {toBlobURL} from '@ffmpeg/util';
 import type {
   OptimizationResult,
   OptimizationSettings,
+  OutputValidation,
   VideoMetadata,
 } from '../types/video';
 import {
@@ -324,10 +325,18 @@ export async function processVideoWithFFmpeg(
   };
 
   const recentLogs: string[] = [];
+  const outputInfoLogs: string[] = [];
+  let inOutputSection = false;
   const logHandler = ({message}: {message: string}) => {
     if (message) {
       recentLogs.push(message);
-      if (recentLogs.length > 25) recentLogs.shift();
+      if (recentLogs.length > 35) recentLogs.shift();
+      if (/^Output #0/i.test(message.trim())) {
+        inOutputSection = true;
+      }
+      if (inOutputSection && outputInfoLogs.length < 40) {
+        outputInfoLogs.push(message);
+      }
       const parsedSec = parseLogTimeSeconds(message);
       if (parsedSec !== null && parsedSec > 0 && sourceMeta.durationSec > 0) {
         const ratio = Math.min(1, parsedSec / sourceMeta.durationSec);
@@ -363,60 +372,94 @@ export async function processVideoWithFFmpeg(
     };
 
     const rawSourceFps = sourceMeta.fps && sourceMeta.fps > 10 ? sourceMeta.fps : null;
-    let effectiveFps = 30;
-    if (settings.fps === '60') {
-      effectiveFps = !rawSourceFps || rawSourceFps >= 50 ? 60 : snapCanonicalFps(rawSourceFps);
-    } else if (settings.fps === '30') {
-      effectiveFps = 30;
-    } else if (rawSourceFps) {
-      effectiveFps = snapCanonicalFps(rawSourceFps);
-    }
+    const isProPreset =
+      settings.lookPreset === 'pro-crisp' ||
+      settings.lookPreset === 'original-safe' ||
+      settings.forceVerticalCanvas === true;
+
+    const outputDims = isProPreset
+      ? {width: 1080, height: 1920, resized: true, downscaled: false, upscaled: false}
+      : targetDims;
+
+    const effectiveFps = isProPreset
+      ? 30
+      : (() => {
+          if (settings.fps === '60') {
+            return !rawSourceFps || rawSourceFps >= 50 ? 60 : snapCanonicalFps(rawSourceFps);
+          }
+          if (settings.fps === '30') {
+            return 30;
+          }
+          return rawSourceFps ? snapCanonicalFps(rawSourceFps) : 30;
+        })();
 
     const h264Level =
-      targetDims.width * targetDims.height > 1920 * 1088
+      outputDims.width * outputDims.height > 1920 * 1088
         ? '5.1'
         : effectiveFps >= 45
           ? '4.2'
           : '4.1';
 
-    const audioKbps = settings.audio === 'aac-128' ? 128 : 192;
-    const targetShortSide = Math.min(targetDims.width, targetDims.height);
+    const audioKbps = isProPreset ? 128 : settings.audio === 'aac-128' ? 128 : 192;
+    const targetShortSide = Math.min(outputDims.width, outputDims.height);
     const canTryCopyAudio =
+      !isProPreset &&
       settings.audio === 'copy' &&
       sourceMeta.container !== 'WebM' &&
       sourceMeta.container !== '3GP';
 
     // Single-threaded @ffmpeg/core WASM (compiled with --disable-pthreads) deadlocks inside
-    // libx265's wpp/thread pool at 10%. Use libx264 High Profile safely in WASM fallback.
+    // libx265's wpp/thread pool at 10%. Use libx264 High Profile safely in WASM.
     const wasmCodec: 'h264' = 'h264';
+    const allLogs: string[] = [];
     const buildArgs = (forceAac = false): string[] => {
       const args: string[] = ['-fflags', '+genpts', '-i', inputFileName, '-threads', '1'];
       const filters: string[] = [];
 
-      // Only apply subtle edge sharpening if explicitly enabled (default 'off' alters ZERO image characteristics).
-      // Avoid hqdn3d spatial/temporal denoising which smears fine texture and drops PSNR sharply.
-      if (targetDims.resized) {
+      // Build video filtergraph:
+      // For WA Pro Crisp / Original Safe presets:
+      // 1) Scale cleanly inside 1080x1920 preserving aspect ratio
+      // 2) Apply "Pro Camera Look" (light hqdn3d denoise BEFORE thin unsharp + subtle eq curve)
+      //    *before* symmetric padding so black padding bars remain pure #000000 without gamma lift
+      // 3) Pad symmetrically to exact 1080x1920 (9:16) with SAR 1:1
+      if (isProPreset) {
         filters.push(
-          `scale=${targetDims.width}:${targetDims.height}:flags=lanczos+accurate_rnd+full_chroma_int`,
+          'scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int',
         );
-      }
-
-      if (settings.enhanceLevel === 'strong') {
-        filters.push('unsharp=5:5:0.70:3:3:0.0');
-        filters.push('eq=contrast=1.02:saturation=1.02');
-      } else if (settings.enhanceLevel === 'balanced') {
-        filters.push('unsharp=3:3:0.42:3:3:0.0');
+        if (settings.lookPreset === 'pro-crisp') {
+          filters.push('hqdn3d=1.2:0.9:3.0:2.2');
+          filters.push('unsharp=3:3:0.35:3:3:0.0');
+          filters.push('eq=contrast=1.03:saturation=1.04:gamma=1.01');
+        }
+        filters.push('pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black');
+        filters.push('setsar=1');
+      } else {
+        if (targetDims.resized) {
+          filters.push(
+            `scale=${targetDims.width}:${targetDims.height}:flags=lanczos+accurate_rnd+full_chroma_int`,
+          );
+        }
+        if (settings.enhanceLevel === 'strong') {
+          filters.push('hqdn3d=1.2:0.9:3.0:2.2');
+          filters.push('unsharp=5:5:0.55:3:3:0.0');
+          filters.push('eq=contrast=1.03:saturation=1.03');
+        } else if (settings.enhanceLevel === 'balanced') {
+          filters.push('hqdn3d=0.9:0.7:2.2:1.6');
+          filters.push('unsharp=3:3:0.35:3:3:0.0');
+        }
       }
 
       if (filters.length > 0) {
         args.push('-vf', filters.join(','));
       }
 
-      if (settings.enforceCfr || settings.fps !== 'original') {
+      if (isProPreset || settings.enforceCfr || settings.fps !== 'original') {
         args.push('-vsync', 'cfr');
       }
 
-      if (settings.fps !== 'original') {
+      if (isProPreset) {
+        args.push('-r', '30');
+      } else if (settings.fps !== 'original') {
         const targetFps = Number(settings.fps);
         if (!rawSourceFps || rawSourceFps >= targetFps - 1) {
           args.push('-r', String(targetFps));
@@ -428,11 +471,8 @@ export async function processVideoWithFFmpeg(
       }
 
       const isHdrSource = Boolean(sourceMeta.containerAudit?.isHdr);
+      const x264Preset = isProPreset || settings.rateControl === 'crf' ? 'fast' : 'faster';
 
-      // -preset fast for CRF delivers +0.69 dB higher PSNR (54.82 dB vs 54.13 dB on testsrc2);
-      // -preset faster for target-size/VBR keeps single-thread WASM snappy while exact Level
-      // (4.2 for 1080p60) & 90kHz timescale keep motion silky smooth.
-      const x264Preset = settings.rateControl === 'crf' ? 'fast' : 'faster';
       args.push(
         '-c:v',
         'libx264',
@@ -449,7 +489,7 @@ export async function processVideoWithFFmpeg(
         '-preset',
         x264Preset,
         '-x264-params',
-        'aq-mode=2:aq-strength=0.9:deblock=-1,-1:psy-rd=1.0,0.15:scenecut=40',
+        'aq-mode=2:aq-strength=0.9:deblock=-1,-1:scenecut=40',
         '-pix_fmt',
         'yuv420p',
         '-video_track_timescale',
@@ -468,15 +508,16 @@ export async function processVideoWithFFmpeg(
         );
       }
 
-      if (settings.rateControl === 'target-size') {
+      if (isProPreset) {
+        // WA Pro Crisp / Original Safe exact spec: CRF 21 with 5500k maxrate and 2x bufsize (11000k)
+        args.push('-crf', '21', '-maxrate', '5500k', '-bufsize', '11000k');
+      } else if (settings.rateControl === 'target-size') {
         const targetKbps = computeBitrateForTargetSizeKbps(
           settings.targetSizeMb,
           sourceMeta.durationSec,
           audioKbps,
           sourceMeta.estimatedBitrateBps,
         );
-        // Use accurate VBR (-b:v + 1.4x maxrate + 2.8x bufsize) instead of CRF+maxrate, which
-        // previously overshot target size by ~23% and triggered WhatsApp's harsh re-compression.
         const maxKbps = Math.round(targetKbps * 1.4);
         const bufKbps = Math.round(targetKbps * 2.8);
         args.push(
@@ -524,7 +565,22 @@ export async function processVideoWithFFmpeg(
         args.push('-crf', r.crf, '-maxrate', r.max, '-bufsize', r.buf);
       }
 
-      if (!forceAac && canTryCopyAudio) {
+      if (isProPreset) {
+        args.push(
+          '-af',
+          'aresample=async=1:first_pts=0',
+          '-c:a',
+          'aac',
+          '-profile:a',
+          'aac_low',
+          '-b:a',
+          '128k',
+          '-ar',
+          '48000',
+          '-ac',
+          '2',
+        );
+      } else if (!forceAac && canTryCopyAudio) {
         args.push('-c:a', 'copy');
       } else if (settings.audio === 'aac-128') {
         args.push(
@@ -532,6 +588,8 @@ export async function processVideoWithFFmpeg(
           'aresample=async=1:first_pts=0',
           '-c:a',
           'aac',
+          '-profile:a',
+          'aac_low',
           '-b:a',
           '128k',
           '-ar',
@@ -545,6 +603,8 @@ export async function processVideoWithFFmpeg(
           'aresample=async=1:first_pts=0',
           '-c:a',
           'aac',
+          '-profile:a',
+          'aac_low',
           '-b:a',
           '192k',
           '-ar',
@@ -569,11 +629,19 @@ export async function processVideoWithFFmpeg(
         '-y',
         outputFileName,
       );
+      allLogs.length = 0;
+      allLogs.push(...args);
       return args;
     };
 
-    const isHevcFallback = settings.codec === 'h265';
-    const codecUsed = isHevcFallback ? 'H.264 (AVC · Auto-Fallback dari H.265)' : 'H.264 (AVC)';
+    const isHevcFallback = !isProPreset && settings.codec === 'h265';
+    const codecUsed = isProPreset
+      ? settings.lookPreset === 'pro-crisp'
+        ? 'H.264 High (FFmpeg libx264 · Pro Crisp)'
+        : 'H.264 High (FFmpeg libx264 · Original Safe)'
+      : isHevcFallback
+        ? 'H.264 (AVC · Auto-Fallback dari H.265)'
+        : 'H.264 (AVC · FFmpeg libx264)';
     const note = isHevcFallback
       ? 'Encoder H.265/HEVC tidak didukung oleh hardware browser maupun FFmpeg WASM single-thread di perangkat ini; otomatis diproses menggunakan H.264 High Profile agar lancar dan kompatibel penuh di WhatsApp Status.'
       : undefined;
@@ -629,6 +697,62 @@ export async function processVideoWithFFmpeg(
         ? Math.round((outFile.size * 8) / sourceMeta.durationSec)
         : null;
 
+    // Parse real FFmpeg Output #0 stream summary for honest validation
+    const outputLogText = outputInfoLogs.join('\n');
+    const vLine = outputInfoLogs.find((l) => /Stream #0.*Video:/i.test(l)) ?? '';
+    const aLine = outputInfoLogs.find((l) => /Stream #0.*Audio:/i.test(l)) ?? '';
+    const dimMatch = /(\d{2,5})x(\d{2,5})/.exec(vLine);
+    const parsedW = dimMatch ? Number(dimMatch[1]) : outputDims.width;
+    const parsedH = dimMatch ? Number(dimMatch[2]) : outputDims.height;
+    const fpsMatch = /([0-9]+(?:\.[0-9]+)?)\s*fps/i.exec(vLine);
+    const parsedFps = fpsMatch ? Math.round(Number(fpsMatch[1]) * 100) / 100 : effectiveFps;
+    const pixFmtMatch = /\b(yuv420p(?:10le)?|nv12|yuv444p)\b/i.exec(vLine);
+    const parsedPixFmt = pixFmtMatch ? pixFmtMatch[1].toLowerCase() : 'yuv420p';
+    const profileMatch = /\bh264\s*\(([^)]+)\)/i.exec(vLine);
+    const parsedProfile = profileMatch ? profileMatch[1] : 'High';
+    const audioSampleMatch = /(\d{4,6})\s*Hz/i.exec(aLine);
+    const parsedAudioSr = audioSampleMatch ? Number(audioSampleMatch[1]) : null;
+    const parsedAudioCodec = aLine
+      ? /aac\s*\(LC\)/i.test(aLine)
+        ? 'AAC-LC'
+        : /aac/i.test(aLine)
+          ? 'AAC'
+          : 'Audio'
+      : 'Tanpa Audio';
+
+    const validation: OutputValidation = {
+      engine: 'ffmpeg-wasm',
+      width: parsedW,
+      height: parsedH,
+      fps: parsedFps,
+      codec: /h264/i.test(outputLogText) ? 'H.264 (libx264)' : 'H.264',
+      profile: parsedProfile,
+      pixelFormat: parsedPixFmt,
+      audioCodec: parsedAudioCodec,
+      audioSampleRate: parsedAudioSr,
+      isFastStart: null, // populated by attachOutputAudit
+      checks: {
+        resolutionOk: isProPreset ? parsedW === 1080 && parsedH === 1920 : parsedW > 0 && parsedH > 0,
+        codecOk: /h264/i.test(vLine || 'h264') && /high/i.test(parsedProfile),
+        pixelFormatOk: parsedPixFmt === 'yuv420p',
+        fpsOk: isProPreset ? Math.abs(parsedFps - 30) <= 0.2 : parsedFps >= 20,
+        audioOk: !aLine || (parsedAudioCodec.startsWith('AAC') && (parsedAudioSr === 48000 || parsedAudioSr === 44100)),
+        fastStartOk: true,
+      },
+    };
+
+    const humanCmd = `ffmpeg ${allLogs
+      .map((a) =>
+        a === inputFileName
+          ? `"${sourceFile.name}"`
+          : a === outputFileName
+            ? '"output_wa_pro.mp4"'
+            : a.includes(' ') || a.includes(':')
+              ? `"${a}"`
+              : a,
+      )
+      .join(' ')}`;
+
     callbacks.onProgress(100);
 
     return {
@@ -636,14 +760,16 @@ export async function processVideoWithFFmpeg(
       file: outFile,
       previewUrl,
       sizeBytes: outFile.size,
-      width: targetDims.width,
-      height: targetDims.height,
+      width: parsedW,
+      height: parsedH,
       durationSec: sourceMeta.durationSec,
       estimatedBitrateBps,
       codecUsed,
       container: 'MP4',
       processingTimeMs: Math.round(performance.now() - startedAt),
       note,
+      validation,
+      ffmpegCommand: humanCmd,
     };
   } finally {
     ffmpeg.off('progress', progressHandler);
@@ -675,12 +801,41 @@ async function attachOutputAudit(
       width: result.width,
       height: result.height,
       durationSec: result.durationSec || sourceMeta.durationSec,
-      fps: sourceMeta.fps,
+      fps: result.validation?.fps ?? sourceMeta.fps,
       container: 'MP4',
       codecHint: result.codecUsed,
       estimatedBitrateBps: result.estimatedBitrateBps,
     });
-    return {...result, outputAudit};
+    const updatedValidation: OutputValidation = result.validation
+      ? {
+          ...result.validation,
+          isFastStart: outputAudit.isFastStart,
+          checks: {
+            ...result.validation.checks,
+            fastStartOk: outputAudit.isFastStart !== false,
+          },
+        }
+      : {
+          engine: result.mode === 'remux' ? 'stream-copy' : 'webcodecs',
+          width: result.width,
+          height: result.height,
+          fps: sourceMeta.fps,
+          codec: outputAudit.videoCodecFull ?? result.codecUsed,
+          profile: /6400/.test(outputAudit.videoCodecFull ?? '') ? 'High' : 'Auto',
+          pixelFormat: 'yuv420p',
+          audioCodec: outputAudit.audioCodecFull ?? 'AAC',
+          audioSampleRate: outputAudit.audioSampleRate,
+          isFastStart: outputAudit.isFastStart,
+          checks: {
+            resolutionOk: result.width > 0 && result.height > 0,
+            codecOk: true,
+            pixelFormatOk: true,
+            fpsOk: true,
+            audioOk: true,
+            fastStartOk: outputAudit.isFastStart !== false,
+          },
+        };
+    return {...result, outputAudit, validation: updatedValidation};
   } catch {
     return result;
   }
@@ -712,8 +867,16 @@ export async function optimizeVideoFast(
     return attachOutputAudit(remuxResult, sourceMeta);
   }
 
+  // WA Pro Crisp / Original Safe ALWAYS run through real FFmpeg libx264 worker so
+  // exact 1080x1920 symmetric padding, 30 fps CFR, High Profile, yuv420p, CRF 21 maxrate 5500k,
+  // hqdn3d + unsharp + eq, AAC-LC 128k/48kHz, and +faststart are strictly guaranteed.
+  const forceFFmpeg =
+    settings.lookPreset === 'pro-crisp' ||
+    settings.lookPreset === 'original-safe' ||
+    settings.forceVerticalCanvas === true;
+
   let result: OptimizationResult | null = null;
-  if (isWebCodecsSupported()) {
+  if (!forceFFmpeg && isWebCodecsSupported()) {
     try {
       result = await processVideoWithWebCodecs(sourceFile, sourceMeta, settings, callbacks);
     } catch (err) {

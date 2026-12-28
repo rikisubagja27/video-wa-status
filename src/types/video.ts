@@ -120,9 +120,36 @@ export interface OptimizationRecommendation {
   statusDurationWarning: string | null;
 }
 
+export type LookPreset = 'pro-crisp' | 'original-safe';
+
+export type JobStatus = 'idle' | 'queued' | 'processing' | 'done' | 'failed';
+
+export interface OutputValidation {
+  engine: 'ffmpeg-wasm' | 'webcodecs' | 'stream-copy' | 'original';
+  width: number;
+  height: number;
+  fps: number | null;
+  codec: string;
+  profile: string;
+  pixelFormat: string;
+  audioCodec: string;
+  audioSampleRate: number | null;
+  isFastStart: boolean | null;
+  checks: {
+    resolutionOk: boolean;
+    codecOk: boolean;
+    pixelFormatOk: boolean;
+    fpsOk: boolean;
+    audioOk: boolean;
+    fastStartOk: boolean;
+  };
+}
+
 export interface OptimizationSettings {
   mode: EncodeMode;
   targetPlatform?: TargetPlatform;
+  lookPreset?: LookPreset;
+  forceVerticalCanvas?: boolean;
   stripMetadata?: boolean;
   quality: QualityPreset;
   codec: VideoCodec;
@@ -151,6 +178,8 @@ export interface OptimizationResult {
   processingTimeMs: number;
   note?: string;
   outputAudit?: ContainerAudit;
+  validation?: OutputValidation;
+  ffmpegCommand?: string;
 }
 
 export interface HistoryItem {

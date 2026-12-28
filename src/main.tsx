@@ -4,6 +4,12 @@ import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
+declare global {
+  interface Window {
+    __WA_HD_BOOT_OK__?: boolean;
+  }
+}
+
 const RELOAD_GUARD_KEY = 'wa_hd_pro_reloaded_once';
 
 async function clearCachesAndReload(): Promise<void> {
@@ -24,7 +30,7 @@ async function clearCachesAndReload(): Promise<void> {
   } catch {
     // Ignore storage cleanup errors on restricted webviews
   }
-  window.location.reload();
+  window.location.replace(`${window.location.pathname}?v=${Date.now()}`);
 }
 
 function reloadOncePerSession(): void {
@@ -41,16 +47,20 @@ function reloadOncePerSession(): void {
 
 interface ErrorBoundaryState {
   hasError: boolean;
+  errorMessage: string;
 }
 
 class AppErrorBoundary extends React.Component<
   {children: React.ReactNode},
   ErrorBoundaryState
 > {
-  state: ErrorBoundaryState = {hasError: false};
+  state: ErrorBoundaryState = {hasError: false, errorMessage: ''};
 
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return {hasError: true};
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Kesalahan tidak terduga saat memuat tampilan.',
+    };
   }
 
   render() {
@@ -64,6 +74,11 @@ class AppErrorBoundary extends React.Component<
             <p className="text-xs text-slate-300 leading-relaxed">
               Cache versi sebelumnya mungkin sudah usang setelah pembaruan aplikasi. Bersihkan cache lalu muat ulang untuk membuka versi terbaru.
             </p>
+            {this.state.errorMessage && (
+              <p className="text-[11px] font-mono text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2 break-words">
+                {this.state.errorMessage}
+              </p>
+            )}
             <button
               type="button"
               onClick={clearCachesAndReload}
@@ -90,11 +105,22 @@ window.addEventListener('vite:preloadError', () => {
   }
 });
 
-// Register Service Worker safely without blocking UI render or triggering reload loops.
+// Mark boot successful before React mounts so the inline watchdog never obscures a live error boundary
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>,
+  );
+  window.__WA_HD_BOOT_OK__ = true;
+}
+
+// Register Service Worker safely *after* mounting UI so standalone Home Screen never stalls before first paint.
 // Passing `onNeedReload` overrides virtual:pwa-register's unguarded window.location.reload().
 try {
   registerSW({
-    immediate: true,
+    immediate: false,
     onNeedReload() {
       reloadOncePerSession();
     },
@@ -114,9 +140,3 @@ window.setTimeout(() => {
     // Ignore storage errors
   }
 }, 15_000);
-
-createRoot(document.getElementById('root')!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>,
-);

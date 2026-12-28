@@ -177,9 +177,17 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
     effectiveFps,
   );
 
+  const updateCustomSettings = (next: OptimizationSettings) => {
+    onChangeSettings({
+      ...next,
+      lookPreset: undefined,
+      forceVerticalCanvas: false,
+    });
+  };
+
   const applyRecommendedSettings = () => {
     if (!recommendation) return;
-    onChangeSettings({
+    updateCustomSettings({
       mode: recommendation.recommendedMode,
       quality: recommendation.recommendedPreset,
       codec: recommendation.recommendedCodec,
@@ -198,7 +206,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
   const applyQuickPreset = (presetId: 'wa-zero-loss' | 'crf-lossless' | 'restore-blur') => {
     const keepFps: FpsOption = !metadata.fps || metadata.fps <= 35 ? 'original' : '30';
     if (presetId === 'wa-zero-loss') {
-      onChangeSettings({
+      updateCustomSettings({
         ...settings,
         mode: 'optimize',
         quality: shortSide > 1080 ? '1080p' : 'original',
@@ -211,7 +219,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
         lanczosSharpen: false,
       });
     } else if (presetId === 'crf-lossless') {
-      onChangeSettings({
+      updateCustomSettings({
         ...settings,
         mode: 'optimize',
         quality: 'original',
@@ -224,7 +232,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
         lanczosSharpen: false,
       });
     } else {
-      onChangeSettings({
+      updateCustomSettings({
         ...settings,
         mode: 'optimize',
         quality: 'restore-hd',
@@ -655,7 +663,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                     type="button"
                     disabled={opt.disabled || isProcessing}
                     onClick={() =>
-                      onChangeSettings({
+                      updateCustomSettings({
                         ...settings,
                         quality: opt.id,
                         enhanceLevel:
@@ -693,7 +701,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 disabled={isProcessing}
                 value={settings.rateControl}
                 onChange={(e) =>
-                  onChangeSettings({...settings, rateControl: e.target.value as RateControlMode})
+                  updateCustomSettings({...settings, rateControl: e.target.value as RateControlMode})
                 }
                 className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
               >
@@ -713,7 +721,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                   disabled={isProcessing}
                   value={settings.targetSizeMb}
                   onChange={(e) =>
-                    onChangeSettings({
+                    updateCustomSettings({
                       ...settings,
                       targetSizeMb: Number(e.target.value) as TargetSizeMb,
                     })
@@ -736,7 +744,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                   disabled={isProcessing}
                   value={settings.crfPreset}
                   onChange={(e) =>
-                    onChangeSettings({...settings, crfPreset: e.target.value as CrfPreset})
+                    updateCustomSettings({...settings, crfPreset: e.target.value as CrfPreset})
                   }
                   className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
                 >
@@ -755,7 +763,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                   disabled={isProcessing}
                   value={settings.bitrate}
                   onChange={(e) =>
-                    onChangeSettings({...settings, bitrate: e.target.value as BitrateMode})
+                    updateCustomSettings({...settings, bitrate: e.target.value as BitrateMode})
                   }
                   className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
                 >
@@ -782,7 +790,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 disabled={isProcessing}
                 value={settings.codec}
                 onChange={(e) =>
-                  onChangeSettings({...settings, codec: e.target.value as VideoCodec})
+                  updateCustomSettings({...settings, codec: e.target.value as VideoCodec})
                 }
                 className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
               >
@@ -817,7 +825,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 disabled={isProcessing}
                 value={settings.fps}
                 onChange={(e) =>
-                  onChangeSettings({...settings, fps: e.target.value as FpsOption})
+                  updateCustomSettings({...settings, fps: e.target.value as FpsOption})
                 }
                 className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
               >
@@ -844,7 +852,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 disabled={isProcessing}
                 value={settings.audio}
                 onChange={(e) =>
-                  onChangeSettings({...settings, audio: e.target.value as AudioMode})
+                  updateCustomSettings({...settings, audio: e.target.value as AudioMode})
                 }
                 className="w-full min-h-[40px] rounded-lg bg-[#131B22] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-emerald-500"
               >
@@ -894,7 +902,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 value={settings.enhanceLevel}
                 onChange={(e) => {
                   const next = e.target.value as EnhanceLevel;
-                  onChangeSettings({
+                  updateCustomSettings({
                     ...settings,
                     enhanceLevel: next,
                     lanczosSharpen: next !== 'off',

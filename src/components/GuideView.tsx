@@ -134,6 +134,30 @@ export const GuideView: React.FC = () => {
           </p>
         </div>
       </section>
+
+      {/* Section 4: Verify Output with ffprobe / MediaInfo & Worker Info */}
+      <section className="rounded-2xl bg-[#131B22] border border-white/10 p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+          <h2 className="font-display text-lg font-semibold text-white">
+            04. Verifikasi Hasil dengan ffprobe / MediaInfo
+          </h2>
+        </div>
+        <div className="space-y-3 text-sm text-slate-300 leading-relaxed">
+          <p>
+            Sebelum mengunggah ke Status WA, Anda dapat memverifikasi output MP4 secara independen menggunakan <strong>MediaInfo</strong> (desktop/mobile) atau perintah <strong>ffprobe</strong> berikut di terminal:
+          </p>
+          <pre className="rounded-xl bg-[#0A0E12] border border-white/10 p-3.5 text-xs font-mono text-emerald-300 overflow-x-auto">
+            ffprobe -v error -show_entries stream=codec_name,profile,pix_fmt,width,height,r_frame_rate,sample_rate,bit_rate -of default=noprint_wrappers=1 output_wa_pro.mp4
+          </pre>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Pastikan hasil menunjukkan <span className="font-mono text-slate-200">codec_name=h264</span>, <span className="font-mono text-slate-200">profile=High</span>, <span className="font-mono text-slate-200">pix_fmt=yuv420p</span>, <span className="font-mono text-slate-200">1080×1920</span>, <span className="font-mono text-slate-200">r_frame_rate=30/1</span>, dan audio <span className="font-mono text-slate-200">aac 48000 Hz</span>.
+          </p>
+          <p className="text-xs text-slate-400 leading-relaxed border-t border-white/10 pt-3">
+            <strong>Transparansi Engine:</strong> Seluruh pemrosesan di aplikasi ini dijalankan oleh <strong>FFmpeg WebAssembly asli (<span className="font-mono">@ffmpeg/core</span> + <span className="font-mono">libx264</span>)</strong> langsung di perangkat Anda—bukan perekaman <span className="font-mono">&lt;canvas&gt;</span> atau <span className="font-mono">MediaRecorder</span>. Untuk pemrosesan batch skala besar, resolusi 4K panjang, atau video di atas 150 MB yang melampaui batas RAM browser, diperlukan deployment worker FFmpeg native terpisah di luar AI Studio.
+          </p>
+        </div>
+      </section>
     </div>
   );
 };

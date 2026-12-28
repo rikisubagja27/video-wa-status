@@ -25,7 +25,7 @@ export default defineConfig(() => {
           description:
             'Pengolah dan pengoptimal video lokal berteknologi PWA untuk mempertahankan kualitas HD pada WhatsApp Status.',
           theme_color: '#101820',
-          background_color: '#101820',
+          background_color: '#0A0E12',
           display: 'standalone',
           orientation: 'portrait',
           start_url: '/',

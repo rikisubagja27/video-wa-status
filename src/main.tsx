@@ -149,6 +149,11 @@ if (import.meta.env.PROD) {
   try {
     registerSW({
       immediate: false,
+      onRegisteredSW(_swUrl, registration) {
+        if (registration) {
+          registration.update().catch(() => {});
+        }
+      },
       onNeedReload() {
         reloadOncePerSession();
       },

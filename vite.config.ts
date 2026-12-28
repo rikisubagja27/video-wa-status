@@ -57,12 +57,26 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/ffmpeg/**', '**/_headers', '**/_redirects'],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/ffmpeg\//, /^\/api\//, /\.(?!html?$)([a-zA-Z0-9]+)$/i],
+          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/ffmpeg/**', '**/_headers', '**/_redirects', '**/assets/aistudio/**'],
+          navigateFallback: null,
           ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^v$/],
           runtimeCaching: [
+            {
+              urlPattern: ({request}) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'app-shell-nav-v1',
+                networkTimeoutSeconds: 5,
+                expiration: {
+                  maxEntries: 4,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: /\/ffmpeg\/.*\.(js|wasm|part\d+)$/i,
               handler: 'CacheFirst',

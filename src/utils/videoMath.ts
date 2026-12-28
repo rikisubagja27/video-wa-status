@@ -99,8 +99,8 @@ export function computeBitrateForTargetSizeKbps(
   sourceBitrateBps?: number | null,
 ): number {
   const safeDuration = Math.max(durationSec || 15, 1);
-  // Reserve 3% for MP4 container atom overhead (moov/stbl)
-  const targetTotalKbits = targetMb * 0.97 * 1024 * 8;
+  // Reserve 4% for MP4 container atom overhead (moov/stbl) so outputs stay strictly under WhatsApp's limit
+  const targetTotalKbits = targetMb * 0.96 * 1024 * 8;
   const rawVideoKbps = Math.floor(targetTotalKbits / safeDuration - audioKbps);
 
   // Never inflate bitrate drastically above clean source bitrate
@@ -124,8 +124,8 @@ export function computeWhatsAppSweetSpotKbps(
     return Math.max(2500, Math.min(4500, budgetVideoKbps));
   }
 
-  // Keep under ~14.5 MB safe zone while maximizing bits-per-pixel for crisp 1080p detail
-  const targetTotalKbits = 14.2 * 1024 * 8;
+  // Keep strictly under ~13.8 MB safe zone while maximizing bits-per-pixel for crisp 1080p detail
+  const targetTotalKbits = 13.8 * 1024 * 8;
   const budgetVideoKbps = Math.floor(targetTotalKbits / effectiveDuration - audioKbps);
   return Math.max(3600, Math.min(7200, budgetVideoKbps));
 }
@@ -147,24 +147,24 @@ export function resolveCrfSpecs(
     return {
       crfH264: 16,
       crfH265: 18,
-      webcodecsQuality: 0.94,
-      fallbackVideoKbps: Math.round(7400 * scaleFactor * hevcEfficiency),
+      webcodecsQuality: 0.95,
+      fallbackVideoKbps: Math.round(7800 * scaleFactor * hevcEfficiency),
     };
   }
   if (preset === 'compact') {
     return {
       crfH264: 20,
       crfH265: 22,
-      webcodecsQuality: 0.72,
-      fallbackVideoKbps: Math.round(3600 * scaleFactor * hevcEfficiency),
+      webcodecsQuality: 0.74,
+      fallbackVideoKbps: Math.round(3800 * scaleFactor * hevcEfficiency),
     };
   }
   // 'balanced' -> crisp detail on mobile screens without starving motion
   return {
     crfH264: 18,
     crfH265: 20,
-    webcodecsQuality: 0.85,
-    fallbackVideoKbps: Math.round(5200 * scaleFactor * hevcEfficiency),
+    webcodecsQuality: 0.87,
+    fallbackVideoKbps: Math.round(5600 * scaleFactor * hevcEfficiency),
   };
 }
 

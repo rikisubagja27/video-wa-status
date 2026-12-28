@@ -68,6 +68,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [platform, setPlatform] = useState<TargetPlatform>('whatsapp');
   const [stripMetadata, setStripMetadata] = useState(true);
   const [highFpsChoice, setHighFpsChoice] = useState<'60' | '30'>('60');
+  const [applyCasSharpen, setApplyCasSharpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMessage, setStatusMessage] = useState('');
@@ -79,6 +80,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setProgress(0);
     setStatusMessage('');
   }, [sourceFile]);
+
+  // For >20s high-FPS videos targeting WhatsApp (~14 MB), 30fps CFR doubles bits-per-frame
+  // so every frame stays dramatically sharper instead of starving at ~0.029 bpp.
+  useEffect(() => {
+    if (metadata && metadata.fps !== null && metadata.fps >= 50) {
+      setHighFpsChoice(metadata.durationSec > 20 ? '30' : '60');
+    }
+  }, [metadata]);
 
   useEffect(() => {
     if (!isProcessing) {
@@ -148,8 +157,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
               bitrate: shortSide >= 1080 ? '12m' : '8m',
               fps: chosenFps,
               enforceCfr: true,
-              lanczosSharpen: false,
-              enhanceLevel: 'off',
+              lanczosSharpen: applyCasSharpen,
+              enhanceLevel: applyCasSharpen ? 'balanced' : 'off',
             }
           : {
               mode: 'optimize',
@@ -158,14 +167,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
               quality: shortSide > 1080 ? '1080p' : 'original',
               codec: 'h264',
               audio: metadata.container === 'MP4' ? 'copy' : 'aac-192',
-              rateControl: metadata.durationSec > 38 ? 'crf' : 'target-size',
+              // Clips > 30s get split by WhatsApp Status anyway; avoid starving them in 14 MB
+              rateControl: metadata.durationSec > 30 ? 'crf' : 'target-size',
               targetSizeMb: 14,
-              crfPreset: 'balanced',
+              crfPreset: 'lossless-visual',
               bitrate: 'wa-auto',
               fps: chosenFps,
               enforceCfr: true,
-              lanczosSharpen: false,
-              enhanceLevel: 'off',
+              lanczosSharpen: applyCasSharpen,
+              enhanceLevel: applyCasSharpen ? 'balanced' : 'off',
             };
 
     cancelledRef.current = false;
@@ -470,6 +480,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </div>
                   </div>
                 )}
+
+                <label className="flex items-start gap-3 rounded-xl bg-[#101820] border border-white/10 px-3.5 py-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isProcessing}
+                    checked={applyCasSharpen}
+                    onChange={(e) => setApplyCasSharpen(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-emerald-500 rounded shrink-0 cursor-pointer"
+                  />
+                  <div className="text-xs">
+                    <p className="font-semibold text-white">
+                      Pertajam Halus (CAS GPU · Tanpa Ubah Warna)
+                    </p>
+                    <p className="mt-0.5 text-slate-400">
+                      Aktifkan jika video sumber terasa lembut/buram. Mempertegas tepi detail secara adaptif tanpa mengubah warna maupun kontras.
+                    </p>
+                  </div>
+                </label>
 
                 <label className="flex items-start gap-3 rounded-xl bg-[#101820] border border-white/10 px-3.5 py-3 cursor-pointer">
                   <input

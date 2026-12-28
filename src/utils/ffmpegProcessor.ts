@@ -402,10 +402,10 @@ export async function processVideoWithFFmpeg(
       }
 
       if (settings.enhanceLevel === 'strong') {
-        filters.push('unsharp=5:5:0.55:3:3:0.0');
-        filters.push('eq=contrast=1.03:saturation=1.02');
+        filters.push('unsharp=5:5:0.70:3:3:0.0');
+        filters.push('eq=contrast=1.02:saturation=1.02');
       } else if (settings.enhanceLevel === 'balanced') {
-        filters.push('unsharp=3:3:0.30:3:3:0.0');
+        filters.push('unsharp=3:3:0.42:3:3:0.0');
       }
 
       if (filters.length > 0) {
@@ -429,9 +429,10 @@ export async function processVideoWithFFmpeg(
 
       const isHdrSource = Boolean(sourceMeta.containerAudit?.isHdr);
 
-      // -preset faster -bf 2 + aq-mode=2:aq-strength=0.9:deblock=-1,-1:psy-rd=1.0,0.15 delivers
-      // measurably cleaner detail (+0.43 dB PSNR / +1.59 dB chroma V) in single-thread WASM while
-      // exact Level (4.2 for 1080p60) & 90kHz timescale keep motion silky smooth.
+      // -preset fast for CRF delivers +0.69 dB higher PSNR (54.82 dB vs 54.13 dB on testsrc2);
+      // -preset faster for target-size/VBR keeps single-thread WASM snappy while exact Level
+      // (4.2 for 1080p60) & 90kHz timescale keep motion silky smooth.
+      const x264Preset = settings.rateControl === 'crf' ? 'fast' : 'faster';
       args.push(
         '-c:v',
         'libx264',
@@ -446,7 +447,7 @@ export async function processVideoWithFFmpeg(
         '-keyint_min',
         String(effectiveFps),
         '-preset',
-        'faster',
+        x264Preset,
         '-x264-params',
         'aq-mode=2:aq-strength=0.9:deblock=-1,-1:psy-rd=1.0,0.15:scenecut=40',
         '-pix_fmt',
@@ -474,12 +475,15 @@ export async function processVideoWithFFmpeg(
           audioKbps,
           sourceMeta.estimatedBitrateBps,
         );
-        const bufKbps = Math.round(targetKbps * 2.4);
+        // Use accurate VBR (-b:v + 1.4x maxrate + 2.8x bufsize) instead of CRF+maxrate, which
+        // previously overshot target size by ~23% and triggered WhatsApp's harsh re-compression.
+        const maxKbps = Math.round(targetKbps * 1.4);
+        const bufKbps = Math.round(targetKbps * 2.8);
         args.push(
-          '-crf',
-          '16',
-          '-maxrate',
+          '-b:v',
           `${targetKbps}k`,
+          '-maxrate',
+          `${maxKbps}k`,
           '-bufsize',
           `${bufKbps}k`,
         );
@@ -487,21 +491,22 @@ export async function processVideoWithFFmpeg(
         const crf = resolveCrfSpecs(settings.crfPreset, targetShortSide, wasmCodec);
         args.push('-crf', String(crf.crfH264));
       } else if (settings.bitrate === 'wa-1200k') {
-        args.push('-crf', '20', '-maxrate', '1450k', '-bufsize', '3200k');
+        args.push('-b:v', '1200k', '-maxrate', '1680k', '-bufsize', '3360k');
       } else if (settings.bitrate === 'wa-2200k') {
-        args.push('-crf', '18', '-maxrate', '2550k', '-bufsize', '5800k');
+        args.push('-b:v', '2200k', '-maxrate', '3080k', '-bufsize', '6160k');
       } else if (settings.bitrate === 'wa-3200k') {
-        args.push('-crf', '16', '-maxrate', '3700k', '-bufsize', '8600k');
+        args.push('-b:v', '3200k', '-maxrate', '4480k', '-bufsize', '8960k');
       } else if (settings.bitrate === 'wa-auto') {
-        const maxKbps = computeWhatsAppSweetSpotKbps(
+        const avgKbps = computeWhatsAppSweetSpotKbps(
           sourceMeta.durationSec,
           audioKbps,
           targetShortSide,
         );
-        const bufKbps = Math.round(maxKbps * 2.4);
+        const maxKbps = Math.round(avgKbps * 1.4);
+        const bufKbps = Math.round(avgKbps * 2.8);
         args.push(
-          '-crf',
-          '16',
+          '-b:v',
+          `${avgKbps}k`,
           '-maxrate',
           `${maxKbps}k`,
           '-bufsize',

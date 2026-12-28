@@ -602,7 +602,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                 }`}
               >
                 <p className="font-semibold text-white">Kompres WA Tanpa Ubah Gambar</p>
-                <p className="mt-0.5 text-[11px] opacity-80">Target &le; 12 MB · Tanpa filter · Warna utuh</p>
+                <p className="mt-0.5 text-[11px] opacity-80">Target &le; 14 MB · Tanpa filter · Warna utuh</p>
               </button>
 
               <button
@@ -615,7 +615,7 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                     : 'border-white/10 bg-[#101820] hover:border-white/25 text-slate-300'
                 }`}
               >
-                <p className="font-semibold text-white">Kualitas Identik Asli (CRF 17)</p>
+                <p className="font-semibold text-white">Kualitas Identik Asli (CRF 16)</p>
                 <p className="mt-0.5 text-[11px] opacity-80">Resolusi asli · Visually lossless · Chat HD</p>
               </button>
 
@@ -740,9 +740,9 @@ export const OptimizerView: React.FC<OptimizerViewProps> = ({
                   }
                   className="w-full min-h-[44px] rounded-xl bg-[#101820] border border-white/15 px-3 text-sm text-white focus:outline-none focus:border-emerald-500"
                 >
-                  <option value="lossless-visual">CRF 17 (Visually Lossless · Identik Asli)</option>
-                  <option value="balanced">CRF 19 (Seimbang · Efisien &amp; Tajam)</option>
-                  <option value="compact">CRF 22 (Kompresi Ringkas)</option>
+                  <option value="lossless-visual">CRF 16 (Visually Lossless · Identik Asli)</option>
+                  <option value="balanced">CRF 18 (Seimbang · Efisien &amp; Tajam)</option>
+                  <option value="compact">CRF 20 (Kompresi Ringkas)</option>
                 </select>
               </div>
             ) : (

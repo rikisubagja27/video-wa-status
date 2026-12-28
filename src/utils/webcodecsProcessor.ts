@@ -595,18 +595,22 @@ async function runSingleWebCodecsAttempt(
       sourceMeta.estimatedBitrateBps,
     );
 
-    const isWebKitAvc = targetCodec === 'avc' && isWebKitBrowser();
-    let webKitHighCodec: string | null = null;
-    if (isWebKitAvc) {
-      callbacks.onStatus('Memeriksa dukungan H.264 High Profile di Safari/iOS...');
-      webKitHighCodec = await probeAvcHighProfileCodec(
+    const isAvcHighCandidate = targetCodec === 'avc';
+    let avcHighCodec: string | null = null;
+    if (isAvcHighCandidate) {
+      callbacks.onStatus(
+        isWebKitBrowser()
+          ? 'Memeriksa dukungan H.264 High Profile di Safari/iOS...'
+          : 'Memeriksa dukungan H.264 High Profile (mode kualitas)...',
+      );
+      avcHighCodec = await probeAvcHighProfileCodec(
         targetDims.width,
         targetDims.height,
         effectiveFps,
         targetBitrateBps,
       );
       // Avoid Mediabunny's forced Constrained Baseline (avc1.4240xx) on Safari which looks noticeably blurrier
-      if (!webKitHighCodec) {
+      if (!avcHighCodec && isWebKitBrowser()) {
         throw new Error('WEBCODECS_UNSUPPORTED');
       }
     }
@@ -645,12 +649,13 @@ async function runSingleWebCodecsAttempt(
     }
     const cfrFps = resolvedTargetFps ?? effectiveFps;
 
-    // On WebKit/Safari with confirmed High Profile support, drive VideoSampleSource directly with
-    // explicit `fullCodecString` + `latencyMode: 'quality'` so Safari never drops to blurry Baseline.
-    if (isWebKitAvc && webKitHighCodec) {
+    // Drive VideoSampleSource directly with explicit `fullCodecString` (`avc1.6400xx`) +
+    // `latencyMode: 'quality'` on ALL browsers (Safari, iOS, Chrome, Android, Edge) so
+    // hardware encoders never drop to blurry Baseline or realtime latency mode.
+    if (isAvcHighCandidate && avcHighCodec) {
       const videoSource = new VideoSampleSource({
         codec: 'avc',
-        fullCodecString: webKitHighCodec,
+        fullCodecString: avcHighCodec,
         quality: videoQuality,
         keyFrameInterval: 2,
         latencyMode: 'quality',

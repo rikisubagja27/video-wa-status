@@ -47,7 +47,7 @@ void main() {
   vec3 base = c;
   if (u_deblock > 0.001) {
     float lc = luma(c);
-    float thresh = 0.045;
+    float thresh = 0.028;
     float wn = exp(-pow((luma(n) - lc) / thresh, 2.0));
     float ws = exp(-pow((luma(s) - lc) / thresh, 2.0));
     float ww = exp(-pow((luma(w) - lc) / thresh, 2.0));
@@ -217,9 +217,9 @@ export function createGpuFrameEnhancer(
 
     const params =
       enhanceLevel === 'strong'
-        ? {deblock: 0.16, sharpen: 0.65, contrast: 1.03, saturation: 1.02}
+        ? {deblock: 0.08, sharpen: 0.78, contrast: 1.02, saturation: 1.015}
         : enhanceLevel === 'balanced'
-          ? {deblock: 0.06, sharpen: 0.38, contrast: 1.015, saturation: 1.01}
+          ? {deblock: 0.0, sharpen: 0.52, contrast: 1.0, saturation: 1.0}
           : {deblock: 0.0, sharpen: 0.0, contrast: 1.0, saturation: 1.0};
 
     gl.uniform1i(uTexLoc, 0);

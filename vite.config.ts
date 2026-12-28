@@ -6,7 +6,7 @@ import {defineConfig, type ViteDevServer} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 const ROOT_DIR = import.meta.dirname;
-const FFMPEG_ESM_DIR = path.resolve(ROOT_DIR, 'node_modules/@ffmpeg/core/dist/esm');
+const FFMPEG_UMD_DIR = path.resolve(ROOT_DIR, 'node_modules/@ffmpeg/core/dist/umd');
 const CHUNK_COUNT = 2; // Splits 32.2 MB wasm into two ~16.1 MB files (< 25 MiB Cloudflare Pages limit)
 
 export default defineConfig(() => {
@@ -67,7 +67,7 @@ export default defineConfig(() => {
               urlPattern: /\/ffmpeg\/.*\.(js|wasm|part\d+)$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'ffmpeg-wasm-cache',
+                cacheName: 'ffmpeg-wasm-cache-v2',
                 expiration: {
                   maxEntries: 6,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
@@ -117,8 +117,8 @@ export default defineConfig(() => {
         configureServer(server: ViteDevServer): void {
           server.middlewares.use('/ffmpeg', (req, res, next) => {
             const urlPath = (req.url || '').split('?')[0];
-            const jsPath = path.join(FFMPEG_ESM_DIR, 'ffmpeg-core.js');
-            const wasmPath = path.join(FFMPEG_ESM_DIR, 'ffmpeg-core.wasm');
+            const jsPath = path.join(FFMPEG_UMD_DIR, 'ffmpeg-core.js');
+            const wasmPath = path.join(FFMPEG_UMD_DIR, 'ffmpeg-core.wasm');
 
             if (urlPath === '/ffmpeg-core.js' && fs.existsSync(jsPath)) {
               res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
@@ -150,8 +150,8 @@ export default defineConfig(() => {
           if (error) return;
           const distDir = path.resolve(ROOT_DIR, 'dist');
           const distFfmpegDir = path.join(distDir, 'ffmpeg');
-          const srcJs = path.join(FFMPEG_ESM_DIR, 'ffmpeg-core.js');
-          const srcWasm = path.join(FFMPEG_ESM_DIR, 'ffmpeg-core.wasm');
+          const srcJs = path.join(FFMPEG_UMD_DIR, 'ffmpeg-core.js');
+          const srcWasm = path.join(FFMPEG_UMD_DIR, 'ffmpeg-core.wasm');
           if (!fs.existsSync(distDir) || !fs.existsSync(srcJs) || !fs.existsSync(srcWasm)) {
             return;
           }
@@ -189,6 +189,9 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      target: 'safari14',
+    },
     optimizeDeps: {
       exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],
     },

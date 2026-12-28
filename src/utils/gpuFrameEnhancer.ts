@@ -115,10 +115,16 @@ function compileShader(
   return shader;
 }
 
+export interface GpuFrameEnhancerOptions {
+  fitContain?: boolean;
+  proCrisp?: boolean;
+}
+
 export function createGpuFrameEnhancer(
   targetWidth: number,
   targetHeight: number,
   enhanceLevel: EnhanceLevel,
+  options: GpuFrameEnhancerOptions = {},
 ): GpuFrameEnhancer | null {
   if (typeof document === 'undefined') return null;
 
@@ -143,14 +149,28 @@ export function createGpuFrameEnhancer(
     ctx2d.imageSmoothingQuality = 'high';
     return {
       processSample(sample: VideoSample): HTMLCanvasElement {
-        if (enhanceLevel === 'strong') {
+        ctx2d.filter = 'none';
+        ctx2d.fillStyle = '#000000';
+        ctx2d.fillRect(0, 0, targetWidth, targetHeight);
+        if (options.proCrisp) {
+          ctx2d.filter = 'contrast(1.03) saturate(1.04)';
+        } else if (enhanceLevel === 'strong') {
           ctx2d.filter = 'contrast(1.07) saturate(1.06)';
         } else if (enhanceLevel === 'balanced') {
           ctx2d.filter = 'contrast(1.03) saturate(1.03)';
-        } else {
-          ctx2d.filter = 'none';
         }
-        sample.draw(ctx2d, 0, 0, targetWidth, targetHeight);
+        if (options.fitContain) {
+          const srcW = Math.max(1, sample.displayWidth);
+          const srcH = Math.max(1, sample.displayHeight);
+          const scale = Math.min(targetWidth / srcW, targetHeight / srcH);
+          const drawW = Math.round(srcW * scale);
+          const drawH = Math.round(srcH * scale);
+          const dx = Math.round((targetWidth - drawW) / 2);
+          const dy = Math.round((targetHeight - drawH) / 2);
+          sample.draw(ctx2d, dx, dy, drawW, drawH);
+        } else {
+          sample.draw(ctx2d, 0, 0, targetWidth, targetHeight);
+        }
         return outCanvas;
       },
       dispose() {
@@ -215,8 +235,9 @@ export function createGpuFrameEnhancer(
     const uContrastLoc = gl.getUniformLocation(program, 'u_contrast');
     const uSaturationLoc = gl.getUniformLocation(program, 'u_saturation');
 
-    const params =
-      enhanceLevel === 'strong'
+    const params = options.proCrisp
+      ? {deblock: 0.14, sharpen: 0.42, contrast: 1.03, saturation: 1.04}
+      : enhanceLevel === 'strong'
         ? {deblock: 0.08, sharpen: 0.78, contrast: 1.02, saturation: 1.015}
         : enhanceLevel === 'balanced'
           ? {deblock: 0.0, sharpen: 0.52, contrast: 1.0, saturation: 1.0}
@@ -227,6 +248,12 @@ export function createGpuFrameEnhancer(
     gl.uniform1f(uSharpenLoc, params.sharpen);
     gl.uniform1f(uContrastLoc, params.contrast);
     gl.uniform1f(uSaturationLoc, params.saturation);
+
+    let forceStagingCanvas =
+      typeof navigator !== 'undefined' &&
+      (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+        (/Safari/i.test(navigator.userAgent) &&
+          !/Chrome|Chromium|Edg|OPR|Firefox/i.test(navigator.userAgent)));
 
     return {
       processSample(sample: VideoSample): HTMLCanvasElement {
@@ -239,14 +266,29 @@ export function createGpuFrameEnhancer(
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.uniform2f(uTexelLoc, 1.0 / srcW, 1.0 / srcH);
 
-        // If sample carries rotation/flip or sub-rect crop, bake orientation safely via 2D staging
+        // Preserve exact aspect ratio with pure black symmetric padding when fitContain is enabled
+        if (options.fitContain) {
+          gl.viewport(0, 0, targetWidth, targetHeight);
+          gl.clearColor(0, 0, 0, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          const scale = Math.min(targetWidth / srcW, targetHeight / srcH);
+          const vpW = Math.max(2, Math.round(srcW * scale));
+          const vpH = Math.max(2, Math.round(srcH * scale));
+          const vpX = Math.round((targetWidth - vpW) / 2);
+          const vpY = Math.round((targetHeight - vpH) / 2);
+          gl.viewport(vpX, vpY, vpW, vpH);
+        } else {
+          gl.viewport(0, 0, targetWidth, targetHeight);
+        }
+
+        // If sample carries rotation/flip, sub-rect crop, or WebKit driver quirks, bake via 2D staging
         const hasSubRect =
           sample.visibleRect.left !== 0 ||
           sample.visibleRect.top !== 0 ||
           sample.visibleRect.width !== sample.codedWidth ||
           sample.visibleRect.height !== sample.codedHeight;
 
-        if (sample.rotation !== 0 || sample.flip || hasSubRect) {
+        const uploadViaStaging = () => {
           if (!stagingCanvas) {
             stagingCanvas = document.createElement('canvas');
             stagingCtx = stagingCanvas.getContext('2d', {alpha: false});
@@ -259,10 +301,17 @@ export function createGpuFrameEnhancer(
             sample.draw(stagingCtx, 0, 0, srcW, srcH);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, stagingCanvas);
           }
+        };
+
+        if (forceStagingCanvas || sample.rotation !== 0 || sample.flip || hasSubRect) {
+          uploadViaStaging();
         } else {
           const frame = sample.toVideoFrame();
           try {
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+          } catch {
+            forceStagingCanvas = true;
+            uploadViaStaging();
           } finally {
             frame.close();
           }

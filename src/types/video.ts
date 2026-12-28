@@ -150,6 +150,7 @@ export interface OptimizationSettings {
   targetPlatform?: TargetPlatform;
   lookPreset?: LookPreset;
   forceVerticalCanvas?: boolean;
+  engineMode?: 'fast' | 'ffmpeg';
   stripMetadata?: boolean;
   quality: QualityPreset;
   codec: VideoCodec;

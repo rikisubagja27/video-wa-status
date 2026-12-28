@@ -88,6 +88,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [platform, setPlatform] = useState<TargetPlatform>('whatsapp');
   const [lookPreset, setLookPreset] = useState<LookPreset>('pro-crisp');
+  const [engineMode, setEngineMode] = useState<'fast' | 'ffmpeg'>('fast');
   const [stripMetadata, setStripMetadata] = useState(true);
   const [jobStatus, setJobStatus] = useState<JobStatus>('idle');
   const [progress, setProgress] = useState(0);
@@ -180,6 +181,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             targetPlatform: platform,
             lookPreset,
             forceVerticalCanvas: true,
+            engineMode,
             stripMetadata,
             quality: '1080p',
             codec: 'h264',
@@ -201,7 +203,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setStatusMessage(
       action === 'remux'
         ? 'Menyiapkan antrean remux kontainer MP4 (0% Loss)...'
-        : `Menyiapkan antrean FFmpeg WASM · Preset WA ${lookPreset === 'pro-crisp' ? 'Pro Crisp' : 'Original Safe'}...`,
+        : `Menyiapkan antrean ${engineMode === 'fast' ? 'Hardware WebCodecs' : 'FFmpeg WASM'} · Preset WA ${lookPreset === 'pro-crisp' ? 'Pro Crisp' : 'Original Safe'}...`,
     );
 
     // Yield one frame so UI paints queued state immediately
@@ -585,8 +587,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     </button>
                   </div>
                   <p className="text-[11px] font-mono text-slate-400 leading-relaxed bg-[#101820] border border-white/10 rounded-lg px-3 py-2">
-                    Output: 1080×1920 (9:16) · 30 fps CFR · libx264 High · yuv420p · CRF 21 / maxrate 5500k (bufsize 11000k) · AAC-LC 128k / 48 kHz · +faststart
+                    Output: 1080×1920 (9:16) · 30 fps CFR · H.264 High · yuv420p · ~5 Mbps / CRF 21 (maxrate 5500k) · AAC-LC 128k / 48 kHz · +faststart
                   </p>
+
+                  {/* Engine / Speed Selector */}
+                  <div className="pt-1 space-y-1.5">
+                    <p className="text-xs font-semibold text-white">
+                      Kecepatan &amp; Engine Encoder
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => setEngineMode('fast')}
+                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-left text-xs transition cursor-pointer ${
+                          engineMode === 'fast'
+                            ? 'border-emerald-500 bg-emerald-500/10 text-emerald-200'
+                            : 'border-white/10 bg-[#101820] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <span className="font-bold text-white block">Cepat (Hardware WebCodecs)</span>
+                        <span className="text-[11px] opacity-80">5–10× lebih cepat di Safari/iPhone/Android</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => setEngineMode('ffmpeg')}
+                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-left text-xs transition cursor-pointer ${
+                          engineMode === 'ffmpeg'
+                            ? 'border-emerald-500 bg-emerald-500/10 text-emerald-200'
+                            : 'border-white/10 bg-[#101820] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <span className="font-bold text-white block">FFmpeg WASM (veryfast)</span>
+                        <span className="text-[11px] opacity-80">Filter libx264 hqdn3d + unsharp + eq</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 {recommendation && (
@@ -679,7 +716,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <div className="rounded-xl bg-[#101820] border border-white/10 px-3.5 py-2.5 text-[11px] text-slate-400 flex items-start gap-2">
                   <Info className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                   <p className="leading-relaxed">
-                    Transcode berjalan di <strong>FFmpeg WebAssembly worker asli</strong> (<span className="font-mono">@ffmpeg/core libx264</span>) tanpa <span className="font-mono">&lt;canvas&gt;</span>/MediaRecorder. Untuk video batch, 4K panjang, atau &gt;150 MB di luar batas RAM browser, diperlukan worker FFmpeg native terpisah di luar AI Studio.
+                    Memakai encoder asli <strong>Hardware WebCodecs (<span className="font-mono">H.264 High</span>)</strong> dengan fallback otomatis ke <strong>FFmpeg WASM (<span className="font-mono">libx264 veryfast</span>)</strong> — tanpa rekaman <span className="font-mono">&lt;canvas&gt;</span>/MediaRecorder. Untuk batch, 4K panjang, atau &gt;150 MB di luar batas RAM browser, diperlukan worker FFmpeg native terpisah di luar AI Studio.
                   </p>
                 </div>
 
@@ -858,7 +895,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {validation && (
                     <div className="rounded-xl bg-[#101820] border border-white/10 p-3.5 space-y-2">
                       <p className="text-xs font-semibold text-white">
-                        Validasi Output Nyata (Engine: {validation.engine === 'ffmpeg-wasm' ? 'FFmpeg libx264 WASM' : validation.engine})
+                        Validasi Output Nyata (Engine:{' '}
+                        {validation.engine === 'ffmpeg-wasm'
+                          ? 'FFmpeg libx264 WASM'
+                          : validation.engine === 'webcodecs'
+                            ? 'Hardware WebCodecs H.264 High'
+                            : validation.engine}
+                        )
                       </p>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
                         {[

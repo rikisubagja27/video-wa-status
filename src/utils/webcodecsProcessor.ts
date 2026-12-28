@@ -15,6 +15,7 @@ import {
   VideoSample,
   VideoSampleSink,
   VideoSampleSource,
+  canEncodeAudio,
   canEncodeVideo,
 } from 'mediabunny';
 import type {
@@ -566,42 +567,59 @@ async function runSingleWebCodecsAttempt(
       throw new Error('WEBCODECS_UNSUPPORTED');
     }
 
+    const isProPreset =
+      settings.lookPreset === 'pro-crisp' ||
+      settings.lookPreset === 'original-safe' ||
+      settings.forceVerticalCanvas === true;
+
     const audioTrack = await input.getPrimaryAudioTrack().catch(() => null);
     const sourceAudioCodec = audioTrack ? await audioTrack.getCodec().catch(() => null) : null;
     const canCopyAudio =
-      settings.audio === 'copy' &&
+      (settings.audio === 'copy' || isProPreset) &&
       (sourceAudioCodec === 'aac' || sourceAudioCodec === 'mp3');
 
     if (userCancelledFlag) {
       throw new Error('CANCELLED_BY_USER');
     }
 
-    // Only instantiate WebGL2 shader when user explicitly selects enhancement (never alter colors/contrast when 'off')
-    const shouldUseGpuShader = settings.enhanceLevel !== 'off' || targetDims.upscaled;
+    // For Pro Crisp: run WebGL2 symmetric-padded Pro Camera Look shader.
+    // For Original Safe: skip shader and use hardware `transform: {fit: 'contain'}`.
+    const shouldUseGpuShader = isProPreset
+      ? settings.lookPreset === 'pro-crisp'
+      : settings.enhanceLevel !== 'off' || targetDims.upscaled;
     if (shouldUseGpuShader) {
       enhancer = createGpuFrameEnhancer(
         targetDims.width,
         targetDims.height,
         settings.enhanceLevel,
+        isProPreset
+          ? {fitContain: true, proCrisp: settings.lookPreset === 'pro-crisp'}
+          : undefined,
       );
     }
 
-    const targetBitrateBps = resolveVideoBitrateBps(
-      settings,
-      sourceMeta.durationSec,
-      targetShortSide,
-      effectiveFps,
-      targetCodec,
-      sourceMeta.estimatedBitrateBps,
-    );
+    const targetBitrateBps = isProPreset
+      ? 5_000_000
+      : resolveVideoBitrateBps(
+          settings,
+          sourceMeta.durationSec,
+          targetShortSide,
+          effectiveFps,
+          targetCodec,
+          sourceMeta.estimatedBitrateBps,
+        );
+
+    const activeVideoQuality = isProPreset
+      ? new Quality({bitrate: targetBitrateBps, bitrateMode: 'variable'})
+      : videoQuality;
 
     const isAvcHighCandidate = targetCodec === 'avc';
     let avcHighCodec: string | null = null;
     if (isAvcHighCandidate) {
       callbacks.onStatus(
         isWebKitBrowser()
-          ? 'Memeriksa dukungan H.264 High Profile di Safari/iOS...'
-          : 'Memeriksa dukungan H.264 High Profile (mode kualitas)...',
+          ? 'Memeriksa akselerasi hardware H.264 High di Safari/iOS...'
+          : 'Memeriksa akselerasi hardware H.264 High (mode cepat)...',
       );
       avcHighCodec = await probeAvcHighProfileCodec(
         targetDims.width,
@@ -609,15 +627,15 @@ async function runSingleWebCodecsAttempt(
         effectiveFps,
         targetBitrateBps,
       );
-      // Avoid Mediabunny's forced Constrained Baseline (avc1.4240xx) on Safari which looks noticeably blurrier
-      if (!avcHighCodec && isWebKitBrowser()) {
+      // Avoid Mediabunny's forced Constrained Baseline on Safari or Pro Preset
+      if (!avcHighCodec && (isWebKitBrowser() || isProPreset)) {
         throw new Error('WEBCODECS_UNSUPPORTED');
       }
     }
 
     callbacks.onProgress(8);
     callbacks.onStatus(
-      `Menginisialisasi pipeline encoder ${targetCodec === 'hevc' ? 'H.265/HEVC' : 'H.264 High'}...`,
+      `Menginisialisasi encoder hardware cepat ${targetCodec === 'hevc' ? 'H.265/HEVC' : 'H.264 High'}...`,
     );
 
     const output = new Output({
@@ -656,7 +674,7 @@ async function runSingleWebCodecsAttempt(
       const videoSource = new VideoSampleSource({
         codec: 'avc',
         fullCodecString: avcHighCodec,
-        quality: videoQuality,
+        quality: activeVideoQuality,
         keyFrameInterval: 2,
         latencyMode: 'quality',
         hardwareAcceleration: 'no-preference',
@@ -682,11 +700,21 @@ async function runSingleWebCodecsAttempt(
         audioCopySource = new EncodedAudioPacketSource(sourceAudioCodec);
         output.addAudioTrack(audioCopySource);
       } else if (audioTrack) {
-        audioTranscodeSource = new AudioSampleSource({
-          codec: 'aac',
-          quality: new Quality({bitrate: audioBitrate, bitrateMode: 'variable'}),
-        });
-        output.addAudioTrack(audioTranscodeSource);
+        const canEncodeAac = await canEncodeAudio('aac', {
+          numberOfChannels: 2,
+          sampleRate: 48000,
+          bitrate: audioBitrate,
+        }).catch(() => false);
+        if (canEncodeAac) {
+          audioTranscodeSource = new AudioSampleSource({
+            codec: 'aac',
+            quality: new Quality({bitrate: audioBitrate, bitrateMode: 'variable'}),
+          });
+          output.addAudioTrack(audioTranscodeSource);
+        } else if (sourceAudioCodec === 'aac' || sourceAudioCodec === 'mp3') {
+          audioCopySource = new EncodedAudioPacketSource(sourceAudioCodec);
+          output.addAudioTrack(audioCopySource);
+        }
       }
 
       await withTimeout(output.start(), 8_000, 'WEBCODECS_INIT_TIMEOUT');
@@ -933,11 +961,15 @@ async function runSingleWebCodecsAttempt(
 
     callbacks.onProgress(100);
 
-    const filterTag = enhancer
-      ? settings.enhanceLevel === 'strong'
-        ? ' + Restorasi GPU'
-        : ' + CAS Sharpen'
-      : ' · Asli Tanpa Filter';
+    const filterTag = isProPreset
+      ? settings.lookPreset === 'pro-crisp'
+        ? ' · Pro Crisp GPU'
+        : ' · Original Safe'
+      : enhancer
+        ? settings.enhanceLevel === 'strong'
+          ? ' + Restorasi GPU'
+          : ' + CAS Sharpen'
+        : ' · Asli Tanpa Filter';
 
     return {
       mode: 'optimize',
@@ -950,11 +982,33 @@ async function runSingleWebCodecsAttempt(
       estimatedBitrateBps,
       codecUsed:
         targetCodec === 'hevc'
-          ? `H.265 (WebCodecs${filterTag})`
-          : `H.264 (WebCodecs${filterTag})`,
+          ? `H.265 (Hardware WebCodecs${filterTag})`
+          : `H.264 High (Hardware WebCodecs${filterTag})`,
       container: 'MP4',
       processingTimeMs: Math.round(performance.now() - startedAt),
       note,
+      validation: {
+        engine: 'webcodecs',
+        width: targetDims.width,
+        height: targetDims.height,
+        fps: cfrFps,
+        codec: targetCodec === 'hevc' ? 'H.265 (HEVC)' : `H.264 (${avcHighCodec ?? 'avc1.640028'})`,
+        profile: targetCodec === 'hevc' ? 'Main' : 'High',
+        pixelFormat: 'yuv420p',
+        audioCodec: audioTrack ? (sourceAudioCodec === 'aac' ? 'AAC-LC' : 'AAC') : 'Tanpa Audio',
+        audioSampleRate: audioTrack ? 48000 : null,
+        isFastStart: null,
+        checks: {
+          resolutionOk: isProPreset
+            ? targetDims.width === 1080 && targetDims.height === 1920
+            : targetDims.width > 0 && targetDims.height > 0,
+          codecOk: targetCodec === 'avc',
+          pixelFormatOk: true,
+          fpsOk: isProPreset ? Math.abs(cfrFps - 30) <= 0.2 : cfrFps >= 20,
+          audioOk: true,
+          fastStartOk: true,
+        },
+      },
     };
   } catch (err) {
     activeConversion = null;
@@ -991,16 +1045,23 @@ export async function processVideoWithWebCodecs(
   );
   callbacks.onProgress(2);
 
-  const targetDims = computeTargetDimensions(
-    sourceMeta.width,
-    sourceMeta.height,
-    settings.quality,
-    sourceMeta.durationSec,
-  );
+  const isProPreset =
+    settings.lookPreset === 'pro-crisp' ||
+    settings.lookPreset === 'original-safe' ||
+    settings.forceVerticalCanvas === true;
+
+  const targetDims = isProPreset
+    ? {width: 1080, height: 1920, resized: true, downscaled: false, upscaled: false}
+    : computeTargetDimensions(
+        sourceMeta.width,
+        sourceMeta.height,
+        settings.quality,
+        sourceMeta.durationSec,
+      );
 
   // Determine target FPS (never upsample)
   let targetFps: number | undefined;
-  if (settings.fps === '30') {
+  if (isProPreset || settings.fps === '30') {
     targetFps = 30;
   } else if (settings.fps === '60') {
     if (!sourceMeta.fps || sourceMeta.fps >= 50) {

@@ -56,26 +56,80 @@ function withLoadTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> 
   });
 }
 
-async function buildChunkedWasmBlobURL(): Promise<string> {
+function hasWasmMagic(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 8) return false;
+  const head = new Uint8Array(buffer, 0, 4);
+  return head[0] === 0x00 && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6d;
+}
+
+async function clearFfmpegCache(): Promise<void> {
   try {
-    const [res0, res1] = await Promise.all([
-      fetch('/ffmpeg/ffmpeg-core.wasm.part0'),
-      fetch('/ffmpeg/ffmpeg-core.wasm.part1'),
-    ]);
-    if (res0.ok && res1.ok) {
-      const [buf0, buf1] = await Promise.all([res0.arrayBuffer(), res1.arrayBuffer()]);
-      const combined = new Blob([buf0, buf1], {type: 'application/wasm'});
-      return URL.createObjectURL(combined);
+    if (typeof caches !== 'undefined') {
+      await caches.delete('ffmpeg-wasm-cache');
     }
   } catch {
-    // Fall through to single-file / CDN fallback
+    // Ignore cache API failures in restricted webviews
+  }
+}
+
+async function buildCoreJsBlobURL(): Promise<string> {
+  for (const mode of ['default', 'reload'] as RequestCache[]) {
+    try {
+      const res = await fetch('/ffmpeg/ffmpeg-core.js', {cache: mode});
+      if (res.ok) {
+        const text = await res.text();
+        const trimmed = text.trimStart().toLowerCase();
+        if (text.length > 10_000 && !trimmed.startsWith('<!doctype') && !trimmed.startsWith('<html')) {
+          return URL.createObjectURL(new Blob([text], {type: 'text/javascript'}));
+        }
+      }
+      if (mode === 'default') {
+        await clearFfmpegCache();
+      }
+    } catch {
+      if (mode === 'default') {
+        await clearFfmpegCache();
+      }
+    }
+  }
+
+  return toBlobURL(
+    'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/ffmpeg-core.js',
+    'text/javascript',
+  );
+}
+
+async function buildChunkedWasmBlobURL(): Promise<string> {
+  for (const mode of ['default', 'reload'] as RequestCache[]) {
+    try {
+      const [res0, res1] = await Promise.all([
+        fetch('/ffmpeg/ffmpeg-core.wasm.part0', {cache: mode}),
+        fetch('/ffmpeg/ffmpeg-core.wasm.part1', {cache: mode}),
+      ]);
+      if (res0.ok && res1.ok) {
+        const [buf0, buf1] = await Promise.all([res0.arrayBuffer(), res1.arrayBuffer()]);
+        if (buf0.byteLength > 1_000_000 && buf1.byteLength > 1_000_000 && hasWasmMagic(buf0)) {
+          const combined = new Blob([buf0, buf1], {type: 'application/wasm'});
+          return URL.createObjectURL(combined);
+        }
+      }
+      if (mode === 'default') {
+        await clearFfmpegCache();
+      }
+    } catch {
+      if (mode === 'default') {
+        await clearFfmpegCache();
+      }
+    }
   }
 
   try {
-    const singleRes = await fetch('/ffmpeg/ffmpeg-core.wasm');
+    const singleRes = await fetch('/ffmpeg/ffmpeg-core.wasm', {cache: 'reload'});
     if (singleRes.ok) {
       const buf = await singleRes.arrayBuffer();
-      return URL.createObjectURL(new Blob([buf], {type: 'application/wasm'}));
+      if (buf.byteLength > 1_000_000 && hasWasmMagic(buf)) {
+        return URL.createObjectURL(new Blob([buf], {type: 'application/wasm'}));
+      }
     }
   } catch {
     // Fall through to CDN fallback
@@ -102,8 +156,10 @@ export async function getFFmpegInstance(
     onStatus?.('Memuat engine FFmpeg WebAssembly lokal...');
 
     revokeActiveBlobURLs();
-    const coreURL = await toBlobURL('/ffmpeg/ffmpeg-core.js', 'text/javascript');
-    const wasmURL = await buildChunkedWasmBlobURL();
+    const [coreURL, wasmURL] = await Promise.all([
+      buildCoreJsBlobURL(),
+      buildChunkedWasmBlobURL(),
+    ]);
     activeCoreBlobURL = coreURL;
     activeWasmBlobURL = wasmURL;
 

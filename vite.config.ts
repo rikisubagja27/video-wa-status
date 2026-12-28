@@ -61,6 +61,7 @@ export default defineConfig(() => {
           globIgnores: ['**/ffmpeg/**', '**/_headers', '**/_redirects'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/ffmpeg\//, /^\/api\//, /\.(?!html?$)([a-zA-Z0-9]+)$/i],
+          ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^v$/],
           runtimeCaching: [
             {
               urlPattern: /\/ffmpeg\/.*\.(js|wasm|part\d+)$/i,
@@ -72,7 +73,7 @@ export default defineConfig(() => {
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },
@@ -107,7 +108,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
         },
       }),
       // Serves FFmpeg core in dev and splits ffmpeg-core.wasm into <25 MiB chunks in dist/ for Cloudflare Pages

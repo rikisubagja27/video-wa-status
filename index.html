@@ -141,22 +141,40 @@
           }
         }
 
+        function isIgnorableBootError(msg) {
+          if (!msg) return true;
+          var lower = String(msg).toLowerCase();
+          return (
+            lower.indexOf('resizeobserver') !== -1 ||
+            lower.indexOf('script error.') === 0 ||
+            lower.indexOf('fonts.googleapis.com') !== -1 ||
+            lower.indexOf('fonts.gstatic.com') !== -1
+          );
+        }
+
         window.addEventListener('error', function (e) {
           if (window.__WA_HD_BOOT_OK__) return;
-          lastBootErr = (e && e.message) ? String(e.message) : 'Gagal memuat modul aplikasi.';
+          var msg = (e && e.message) ? String(e.message) : '';
+          if (!msg && e && e.target && (e.target.tagName === 'LINK' || e.target.tagName === 'IMG')) {
+            return;
+          }
+          if (msg && isIgnorableBootError(msg)) return;
+          lastBootErr = msg || 'Gagal memuat modul aplikasi.';
           showRecovery(lastBootErr);
-        });
+        }, true);
         window.addEventListener('unhandledrejection', function (e) {
           if (window.__WA_HD_BOOT_OK__) return;
           var r = e && e.reason;
-          lastBootErr = r && r.message ? String(r.message) : 'Gagal inisialisasi aplikasi.';
+          var msg = r && r.message ? String(r.message) : (typeof r === 'string' ? r : '');
+          if (!msg || isIgnorableBootError(msg)) return;
+          lastBootErr = msg;
           showRecovery(lastBootErr);
         });
         window.setTimeout(function () {
           if (!window.__WA_HD_BOOT_OK__) {
             showRecovery();
           }
-        }, 6500);
+        }, 15000);
       })();
     </script>
 

@@ -105,31 +105,69 @@ window.addEventListener('vite:preloadError', () => {
   }
 });
 
-// Mark boot successful before React mounts so the inline watchdog never obscures a live error boundary
 const rootEl = document.getElementById('root');
 if (rootEl) {
-  createRoot(rootEl).render(
-    <AppErrorBoundary>
-      <App />
-    </AppErrorBoundary>,
-  );
-  window.__WA_HD_BOOT_OK__ = true;
+  try {
+    createRoot(rootEl).render(
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>,
+    );
+    // Mark boot successful immediately so the inline watchdog never obscures the live UI or error boundary
+    window.__WA_HD_BOOT_OK__ = true;
+  } catch (err) {
+    window.__WA_HD_BOOT_OK__ = true;
+    const msg = err instanceof Error ? err.message : 'Gagal menjalankan tampilan aplikasi.';
+    rootEl.textContent = '';
+    const box = document.createElement('div');
+    box.style.cssText =
+      'min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0A0E12;color:#F1F5F9;padding:24px;text-align:center;gap:12px;font-family:sans-serif;';
+    const title = document.createElement('div');
+    title.style.cssText = 'font-size:18px;font-weight:700;';
+    title.textContent = 'Aplikasi Gagal Dimuat';
+    const detail = document.createElement('div');
+    detail.style.cssText = 'font-size:12px;color:#FCA5A5;max-width:340px;word-break:break-word;';
+    detail.textContent = msg;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText =
+      'min-height:44px;padding:10px 20px;border:none;border-radius:12px;background:#10B981;color:#020617;font-weight:700;cursor:pointer;';
+    btn.textContent = 'Bersihkan Cache & Muat Ulang';
+    btn.addEventListener('click', () => {
+      void clearCachesAndReload();
+    });
+    box.appendChild(title);
+    box.appendChild(detail);
+    box.appendChild(btn);
+    rootEl.appendChild(box);
+  }
 }
 
-// Register Service Worker safely *after* mounting UI so standalone Home Screen never stalls before first paint.
-// Passing `onNeedReload` overrides virtual:pwa-register's unguarded window.location.reload().
-try {
-  registerSW({
-    immediate: false,
-    onNeedReload() {
-      reloadOncePerSession();
-    },
-    onRegisterError() {
-      // App continues working normally even if SW registration fails in restricted webviews
-    },
-  });
-} catch {
-  // Never block rendering if SW API is unavailable
+// Register Service Worker ONLY in production builds.
+// In development (e.g. AI Studio preview), actively unregister any leftover dev-sw.js so stale dev caches never break the app.
+if (import.meta.env.PROD) {
+  try {
+    registerSW({
+      immediate: false,
+      onNeedReload() {
+        reloadOncePerSession();
+      },
+      onRegisterError() {
+        // App continues working normally even if SW registration fails in restricted webviews
+      },
+    });
+  } catch {
+    // Never block rendering if SW API is unavailable
+  }
+} else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => {
+      regs.forEach((r) => {
+        void r.unregister();
+      });
+    })
+    .catch(() => {});
 }
 
 // Clear reload guard only after the app has remained stable for 15 seconds

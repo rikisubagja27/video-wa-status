@@ -596,8 +596,13 @@ export async function processVideoWithFFmpeg(
     }
 
     if (exitCode !== 0) {
-      const lastErrorLine =
-        recentLogs.findLast((line) => /error|invalid|failed|cannot/i.test(line)) ?? '';
+      let lastErrorLine = '';
+      for (let i = recentLogs.length - 1; i >= 0; i--) {
+        if (/error|invalid|failed|cannot/i.test(recentLogs[i])) {
+          lastErrorLine = recentLogs[i];
+          break;
+        }
+      }
       throw new Error(
         `Proses FFmpeg berhenti dengan kode ${exitCode}${lastErrorLine ? ` (${lastErrorLine.slice(0, 80)})` : ''}. Perangkat mungkin kehabisan memori untuk video ini.`,
       );

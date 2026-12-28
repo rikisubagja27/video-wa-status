@@ -60,7 +60,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/ffmpeg/**', '**/_headers', '**/_redirects'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/ffmpeg\//, /^\/api\//, /\.[a-zA-Z0-9]+$/],
+          navigateFallbackDenylist: [/^\/ffmpeg\//, /^\/api\//, /\.(?!html?$)([a-zA-Z0-9]+)$/i],
           runtimeCaching: [
             {
               urlPattern: /\/ffmpeg\/.*\.(js|wasm|part\d+)$/i,
@@ -108,7 +108,6 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
-          type: 'module',
         },
       }),
       // Serves FFmpeg core in dev and splits ffmpeg-core.wasm into <25 MiB chunks in dist/ for Cloudflare Pages

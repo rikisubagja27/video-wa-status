@@ -4,7 +4,14 @@ import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
+const RELOAD_GUARD_KEY = 'wa_hd_pro_reloaded_once';
+
 async function clearCachesAndReload(): Promise<void> {
+  try {
+    sessionStorage.setItem(RELOAD_GUARD_KEY, '1');
+  } catch {
+    // Ignore storage errors on restricted webviews
+  }
   try {
     if ('serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
@@ -16,6 +23,18 @@ async function clearCachesAndReload(): Promise<void> {
     }
   } catch {
     // Ignore storage cleanup errors on restricted webviews
+  }
+  window.location.reload();
+}
+
+function reloadOncePerSession(): void {
+  try {
+    if (sessionStorage.getItem(RELOAD_GUARD_KEY)) {
+      return;
+    }
+    sessionStorage.setItem(RELOAD_GUARD_KEY, '1');
+  } catch {
+    return;
   }
   window.location.reload();
 }
@@ -62,23 +81,22 @@ class AppErrorBoundary extends React.Component<
 
 // Recover once per session if a deployed update invalidates a cached lazy chunk
 window.addEventListener('vite:preloadError', () => {
-  const key = 'wa_hd_pro_reloaded_once';
   try {
-    if (!sessionStorage.getItem(key)) {
-      sessionStorage.setItem(key, '1');
+    if (!sessionStorage.getItem(RELOAD_GUARD_KEY)) {
       clearCachesAndReload();
     }
   } catch {
-    window.location.reload();
+    // Never enter an unguarded reload loop
   }
 });
 
-// Register Service Worker safely without ever blocking UI render
+// Register Service Worker safely without blocking UI render or triggering reload loops.
+// Passing `onNeedReload` overrides virtual:pwa-register's unguarded window.location.reload().
 try {
-  const updateSW = registerSW({
+  registerSW({
     immediate: true,
-    onNeedRefresh() {
-      updateSW(true).catch(() => {});
+    onNeedReload() {
+      reloadOncePerSession();
     },
     onRegisterError() {
       // App continues working normally even if SW registration fails in restricted webviews
@@ -87,6 +105,15 @@ try {
 } catch {
   // Never block rendering if SW API is unavailable
 }
+
+// Clear reload guard only after the app has remained stable for 15 seconds
+window.setTimeout(() => {
+  try {
+    sessionStorage.removeItem(RELOAD_GUARD_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}, 15_000);
 
 createRoot(document.getElementById('root')!).render(
   <AppErrorBoundary>

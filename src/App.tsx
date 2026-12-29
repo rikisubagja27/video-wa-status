@@ -34,7 +34,7 @@ import {
   loadAppSettings,
   saveAppSettings,
 } from './utils/storage';
-import {resetFFmpegInstance} from './utils/ffmpegProcessor';
+import {resetFFmpegInstance} from './utils/engineLoader';
 import {usePWAInstall} from './hooks/usePWAInstall';
 import {BrandLogo} from './components/BrandLogo';
 import {PWAInstallButton} from './components/PWAInstallButton';

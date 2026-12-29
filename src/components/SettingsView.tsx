@@ -6,9 +6,12 @@ import type {
   DeviceCapabilities,
   VideoCodec,
 } from '../types/video';
-import {resetFFmpegInstance} from '../utils/ffmpegProcessor';
+import {
+  checkHevcEncodeSupport,
+  isWebCodecsSupported,
+  resetFFmpegInstance,
+} from '../utils/engineLoader';
 import {clearTempWorkspace} from '../utils/storage';
-import {checkHevcEncodeSupport, isWebCodecsSupported} from '../utils/webcodecsProcessor';
 
 interface SettingsViewProps {
   appSettings: AppSettings;

@@ -29,16 +29,17 @@ import type {
   VideoMetadata,
 } from '../types/video';
 import {
+  computeQualityRiskWarning,
   computeTargetDimensions,
   computeWhatsAppSweetSpotKbps,
-  optimizeVideoFast,
-  resetFFmpegInstance,
-} from '../utils/ffmpegProcessor';
-import {
-  computeQualityRiskWarning,
   estimateEncodedBitrateAndBytes,
 } from '../utils/videoMath';
-import {checkHevcEncodeSupport, isWebCodecsSupported} from '../utils/webcodecsProcessor';
+import {
+  checkHevcEncodeSupport,
+  isWebCodecsSupported,
+  optimizeVideoFast,
+  resetFFmpegInstance,
+} from '../utils/engineLoader';
 import {
   formatBitrate,
   formatBytes,

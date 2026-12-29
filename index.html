@@ -155,11 +155,16 @@
         window.addEventListener('error', function (e) {
           if (window.__WA_HD_BOOT_OK__) return;
           var msg = (e && e.message) ? String(e.message) : '';
-          if (!msg && e && e.target && (e.target.tagName === 'LINK' || e.target.tagName === 'IMG')) {
+          var target = e && e.target;
+          if (!msg && target && (target.tagName === 'LINK' || target.tagName === 'IMG')) {
             return;
           }
           if (msg && isIgnorableBootError(msg)) return;
-          lastBootErr = msg || 'Gagal memuat modul aplikasi.';
+          if (!msg && target && target.tagName === 'SCRIPT' && target.src) {
+            lastBootErr = 'Gagal memuat skrip: ' + target.src.split('/').pop();
+          } else {
+            lastBootErr = msg || 'Gagal memuat modul aplikasi.';
+          }
           showRecovery(lastBootErr);
         }, true);
         window.addEventListener('unhandledrejection', function (e) {
@@ -174,7 +179,7 @@
           if (!window.__WA_HD_BOOT_OK__) {
             showRecovery();
           }
-        }, 15000);
+        }, 8000);
       })();
     </script>
 

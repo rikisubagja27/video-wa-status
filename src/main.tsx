@@ -1,6 +1,5 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
-import {registerSW} from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
@@ -19,11 +18,11 @@ async function clearCachesAndReload(): Promise<void> {
     // Ignore storage errors on restricted webviews
   }
   try {
-    if ('serviceWorker' in navigator) {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
       await Promise.all(regs.map((r) => r.unregister()));
     }
-    if ('caches' in window) {
+    if (typeof caches !== 'undefined') {
       const keys = await caches.keys();
       await Promise.all(keys.map((k) => caches.delete(k)));
     }
@@ -31,18 +30,6 @@ async function clearCachesAndReload(): Promise<void> {
     // Ignore storage cleanup errors on restricted webviews
   }
   window.location.replace(`${window.location.pathname}?v=${Date.now()}`);
-}
-
-function reloadOncePerSession(): void {
-  try {
-    if (sessionStorage.getItem(RELOAD_GUARD_KEY)) {
-      return;
-    }
-    sessionStorage.setItem(RELOAD_GUARD_KEY, '1');
-  } catch {
-    return;
-  }
-  window.location.reload();
 }
 
 interface ErrorBoundaryState {
@@ -98,7 +85,7 @@ class AppErrorBoundary extends React.Component<
 window.addEventListener('vite:preloadError', () => {
   try {
     if (!sessionStorage.getItem(RELOAD_GUARD_KEY)) {
-      clearCachesAndReload();
+      void clearCachesAndReload();
     }
   } catch {
     // Never enter an unguarded reload loop
@@ -113,7 +100,6 @@ if (rootEl) {
         <App />
       </AppErrorBoundary>,
     );
-    // Mark boot successful immediately so the inline watchdog never obscures the live UI or error boundary
     window.__WA_HD_BOOT_OK__ = true;
   } catch (err) {
     window.__WA_HD_BOOT_OK__ = true;
@@ -143,39 +129,48 @@ if (rootEl) {
   }
 }
 
-// Register Service Worker ONLY in production builds.
-// In development (e.g. AI Studio preview), actively unregister any leftover dev-sw.js so stale dev caches never break the app.
-if (import.meta.env.PROD) {
-  try {
-    registerSW({
-      immediate: false,
-      onRegisteredSW(_swUrl, registration) {
-        if (registration) {
-          registration.update().catch(() => {});
-        }
-      },
-      onNeedReload() {
-        reloadOncePerSession();
-      },
-      onRegisterError() {
-        // App continues working normally even if SW registration fails in restricted webviews
-      },
-    });
-  } catch {
-    // Never block rendering if SW API is unavailable
+// Register Service Worker directly (no workbox-window chunk dependency, no auto-reload loop)
+// using updateViaCache: 'none' so iOS Safari always fetches fresh /sw.js.
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  const isProdHost =
+    import.meta.env.PROD ||
+    (window.location.protocol === 'https:' && !window.location.hostname.includes('ais-dev-'));
+
+  if (isProdHost) {
+    const registerSafeSW = () => {
+      navigator.serviceWorker
+        .register('/sw.js', {scope: '/', updateViaCache: 'none'})
+        .then((reg) => {
+          reg.update().catch(() => {});
+        })
+        .catch(() => {
+          // App runs normally even if SW registration fails in restricted webviews
+        });
+    };
+
+    if (document.readyState === 'complete') {
+      window.setTimeout(registerSafeSW, 1500);
+    } else {
+      window.addEventListener(
+        'load',
+        () => {
+          window.setTimeout(registerSafeSW, 1500);
+        },
+        {once: true},
+      );
+    }
+  } else {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        regs.forEach((r) => {
+          void r.unregister();
+        });
+      })
+      .catch(() => {});
   }
-} else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  navigator.serviceWorker
-    .getRegistrations()
-    .then((regs) => {
-      regs.forEach((r) => {
-        void r.unregister();
-      });
-    })
-    .catch(() => {});
 }
 
-// Clear reload guard only after the app has remained stable for 15 seconds
 window.setTimeout(() => {
   try {
     sessionStorage.removeItem(RELOAD_GUARD_KEY);

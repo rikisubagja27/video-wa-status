@@ -1,4 +1,3 @@
-import {ALL_FORMATS, BlobSource, Input} from 'mediabunny';
 import type {
   CheckStatus,
   ContainerAudit,
@@ -499,6 +498,7 @@ export async function inspectContainerAudit(
   let fpsFromTrack: number | null = basicMeta.fps;
 
   if (typeof Blob !== 'undefined') {
+    const {ALL_FORMATS, BlobSource, Input} = await import('mediabunny');
     const input = new Input({
       formats: ALL_FORMATS,
       source: new BlobSource(file),

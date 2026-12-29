@@ -27,8 +27,11 @@ import type {
   TargetPlatform,
   VideoMetadata,
 } from '../types/video';
-import {optimizeVideoFast, resetFFmpegInstance} from '../utils/ffmpegProcessor';
-import {isWebCodecsSupported} from '../utils/webcodecsProcessor';
+import {
+  isWebCodecsSupported,
+  optimizeVideoFast,
+  resetFFmpegInstance,
+} from '../utils/engineLoader';
 import {
   formatBitrate,
   formatBytes,

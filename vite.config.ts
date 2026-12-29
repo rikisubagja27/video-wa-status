@@ -68,7 +68,7 @@ export default defineConfig(() => {
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'app-shell-nav-v1',
-                networkTimeoutSeconds: 5,
+                networkTimeoutSeconds: 2,
                 expiration: {
                   maxEntries: 4,
                   maxAgeSeconds: 60 * 60 * 24 * 7,

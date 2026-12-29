@@ -163,7 +163,8 @@
           if (!msg && target && target.tagName === 'SCRIPT' && target.src) {
             lastBootErr = 'Gagal memuat skrip: ' + target.src.split('/').pop();
           } else {
-            lastBootErr = msg || 'Gagal memuat modul aplikasi.';
+            var loc = (e && e.filename) ? ' (' + String(e.filename).split('/').pop() + (e.lineno ? ':' + e.lineno : '') + ')' : '';
+            lastBootErr = (msg || 'Gagal memuat modul aplikasi.') + loc;
           }
           showRecovery(lastBootErr);
         }, true);
@@ -177,9 +178,9 @@
         });
         window.setTimeout(function () {
           if (!window.__WA_HD_BOOT_OK__) {
-            showRecovery();
+            showRecovery('Skrip utama belum selesai dimuat (kemungkinan cache Safari lama atau jaringan lambat).');
           }
-        }, 8000);
+        }, 6000);
       })();
     </script>
 

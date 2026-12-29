@@ -292,7 +292,8 @@ export function getDeviceCapabilities(): DeviceCapabilities {
     /safari/.test(ua) && !/chrome|crios|fxios|edgios|android/.test(ua);
   const isStandalone =
     typeof window !== 'undefined' &&
-    (window.matchMedia('(display-mode: standalone)').matches ||
+    ((typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches) ||
       (window.navigator as unknown as {standalone?: boolean}).standalone === true);
 
   const deviceMemoryGB =

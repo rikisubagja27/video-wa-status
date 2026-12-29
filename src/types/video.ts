@@ -120,7 +120,7 @@ export interface OptimizationRecommendation {
   statusDurationWarning: string | null;
 }
 
-export type LookPreset = 'pro-crisp' | 'original-safe';
+export type LookPreset = 'pro-crisp' | 'cinematic' | 'original-safe';
 
 export type JobStatus = 'idle' | 'queued' | 'processing' | 'done' | 'failed';
 

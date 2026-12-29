@@ -192,8 +192,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
             bitrate: 'wa-auto',
             fps: '30',
             enforceCfr: true,
-            lanczosSharpen: lookPreset === 'pro-crisp',
-            enhanceLevel: lookPreset === 'pro-crisp' ? 'balanced' : 'off',
+            lanczosSharpen: lookPreset === 'pro-crisp' || lookPreset === 'cinematic',
+            enhanceLevel:
+              lookPreset === 'cinematic'
+                ? 'strong'
+                : lookPreset === 'pro-crisp'
+                  ? 'balanced'
+                  : 'off',
           };
 
     cancelledRef.current = false;
@@ -203,7 +208,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setStatusMessage(
       action === 'remux'
         ? 'Menyiapkan antrean remux kontainer MP4 (0% Loss)...'
-        : `Menyiapkan antrean ${engineMode === 'fast' ? 'Hardware WebCodecs' : 'FFmpeg WASM'} · Preset WA ${lookPreset === 'pro-crisp' ? 'Pro Crisp' : 'Original Safe'}...`,
+        : `Menyiapkan antrean ${engineMode === 'fast' ? 'Hardware WebCodecs' : 'FFmpeg WASM'} · Preset ${
+            lookPreset === 'cinematic'
+              ? 'Cinematic Auto'
+              : lookPreset === 'pro-crisp'
+                ? 'WA Pro Crisp'
+                : 'Original Safe'
+          }...`,
     );
 
     // Yield one frame so UI paints queued state immediately
@@ -538,30 +549,51 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   </div>
                 </div>
 
-                {/* Toggle: Pro Crisp vs Original Safe */}
+                {/* Toggle: Pro Crisp / Cinematic Auto / Original Safe */}
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-white">
-                    Pilihan Look Gambar (Pro Camera Look)
+                    Pilihan Look Gambar &amp; Filter Sinematik Otomatis
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <button
                       type="button"
                       disabled={isProcessing}
                       onClick={() => setLookPreset('pro-crisp')}
-                      className={`min-h-[68px] text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                      className={`min-h-[68px] text-left p-3 rounded-xl border transition cursor-pointer ${
                         lookPreset === 'pro-crisp'
                           ? 'border-emerald-500 bg-emerald-500/10'
                           : 'border-white/10 bg-[#101820] hover:border-white/25'
                       }`}
                     >
                       <p className="text-xs font-bold text-white flex items-center justify-between gap-2">
-                        <span>Pro Crisp (Default)</span>
+                        <span>Pro Crisp</span>
                         {lookPreset === 'pro-crisp' && (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         )}
                       </p>
                       <p className="mt-1 text-[11px] text-slate-300 leading-snug">
-                        Denoise <span className="font-mono">hqdn3d</span> &rarr; <span className="font-mono">unsharp</span> tipis &rarr; kontras/saturasi halus sebelum padding hitam murni.
+                        Tajam natural anti-halo &amp; deblock halus, tahan zoom tanpa pecah.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => setLookPreset('cinematic')}
+                      className={`min-h-[68px] text-left p-3 rounded-xl border transition cursor-pointer ${
+                        lookPreset === 'cinematic'
+                          ? 'border-emerald-500 bg-emerald-500/10'
+                          : 'border-white/10 bg-[#101820] hover:border-white/25'
+                      }`}
+                    >
+                      <p className="text-xs font-bold text-white flex items-center justify-between gap-2">
+                        <span>Cinematic Auto</span>
+                        {lookPreset === 'cinematic' && (
+                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        )}
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-300 leading-snug">
+                        S-curve filmik, shadow sejuk/highlight hangat, vibrance &amp; vinyet tipis.
                       </p>
                     </button>
 
@@ -569,7 +601,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       type="button"
                       disabled={isProcessing}
                       onClick={() => setLookPreset('original-safe')}
-                      className={`min-h-[68px] text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                      className={`min-h-[68px] text-left p-3 rounded-xl border transition cursor-pointer ${
                         lookPreset === 'original-safe'
                           ? 'border-emerald-500 bg-emerald-500/10'
                           : 'border-white/10 bg-[#101820] hover:border-white/25'
@@ -578,16 +610,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       <p className="text-xs font-bold text-white flex items-center justify-between gap-2">
                         <span>Original Safe</span>
                         {lookPreset === 'original-safe' && (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         )}
                       </p>
                       <p className="mt-1 text-[11px] text-slate-300 leading-snug">
-                        Tanpa filter warna/sharpen; tetap kanvas <span className="font-mono">1080×1920 · 30 fps · libx264</span> &amp; padding simetris.
+                        Tanpa filter warna/sharpen; tetap <span className="font-mono">1080×1920 · 30 fps</span>.
                       </p>
                     </button>
                   </div>
                   <p className="text-[11px] font-mono text-slate-400 leading-relaxed bg-[#101820] border border-white/10 rounded-lg px-3 py-2">
-                    Output: 1080×1920 (9:16) · 30 fps CFR · H.264 High · yuv420p · ~5 Mbps / CRF 21 (maxrate 5500k) · AAC-LC 128k / 48 kHz · +faststart
+                    Output: 1080×1920 (9:16) · 30 fps CFR · H.264 High · yuv420p · ~5.8 Mbps / CRF 20 (maxrate 6000k · aq-mode 3) · AAC-LC 128k / 48 kHz · +faststart
                   </p>
 
                   {/* Engine / Speed Selector */}
@@ -660,7 +692,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     >
                       <Cpu className="w-4 h-4 shrink-0" />
                       <span>
-                        Transcode {lookPreset === 'pro-crisp' ? 'WA Pro Crisp' : 'Original Safe'}
+                        Transcode{' '}
+                        {lookPreset === 'cinematic'
+                          ? 'Cinematic Auto'
+                          : lookPreset === 'pro-crisp'
+                            ? 'WA Pro Crisp'
+                            : 'Original Safe'}
                       </span>
                     </button>
 
@@ -797,9 +834,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     afterLabel={
                       result.mode === 'remux'
                         ? 'Remux MP4'
-                        : result.codecUsed.includes('Original Safe')
-                          ? 'Original Safe'
-                          : 'Pro Crisp'
+                        : result.codecUsed.includes('Cinematic Auto')
+                          ? 'Cinematic Auto'
+                          : result.codecUsed.includes('Original Safe')
+                            ? 'Original Safe'
+                            : 'Pro Crisp'
                     }
                     beforeMeta={`${metadata.width}×${metadata.height}`}
                     afterMeta={`${result.width}×${result.height}`}
@@ -949,7 +988,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <ExportActionBar
                     file={result.file}
                     labelPrefix={
-                      result.mode === 'remux' ? 'MP4 Repaired' : 'WA Pro Crisp'
+                      result.mode === 'remux'
+                        ? 'MP4 Repaired'
+                        : result.codecUsed.includes('Cinematic Auto')
+                          ? 'Cinematic Auto'
+                          : result.codecUsed.includes('Original Safe')
+                            ? 'Original Safe'
+                            : 'WA Pro Crisp'
                     }
                     capabilities={capabilities}
                   />

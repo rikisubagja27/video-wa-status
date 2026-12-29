@@ -439,6 +439,7 @@ export async function processVideoWithFFmpeg(
     const rawSourceFps = sourceMeta.fps && sourceMeta.fps > 10 ? sourceMeta.fps : null;
     const isProPreset =
       settings.lookPreset === 'pro-crisp' ||
+      settings.lookPreset === 'cinematic' ||
       settings.lookPreset === 'original-safe' ||
       settings.forceVerticalCanvas === true;
 
@@ -491,9 +492,17 @@ export async function processVideoWithFFmpeg(
         filters.push(
           'scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int',
         );
-        if (settings.lookPreset === 'pro-crisp') {
-          filters.push('hqdn3d=1.2:0.9:3.0:2.2');
-          filters.push('unsharp=3:3:0.35:3:3:0.0');
+        if (settings.lookPreset === 'cinematic') {
+          filters.push('hqdn3d=1.4:1.0:3.2:2.4');
+          filters.push('unsharp=5:5:0.42:3:3:0.0');
+          filters.push(
+            'colorbalance=rs=-0.03:gs=-0.01:bs=0.04:rm=0.01:gm=0.00:bm=-0.01:rh=0.04:gh=0.015:bh=-0.03',
+          );
+          filters.push('eq=contrast=1.06:brightness=-0.01:saturation=1.09:gamma=0.99');
+          filters.push('vignette=angle=PI/6:eval=init');
+        } else if (settings.lookPreset === 'pro-crisp') {
+          filters.push('hqdn3d=1.3:1.0:3.0:2.2');
+          filters.push('unsharp=3:3:0.40:3:3:0.0');
           filters.push('eq=contrast=1.03:saturation=1.04:gamma=1.01');
         }
         filters.push('pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black');
@@ -555,7 +564,9 @@ export async function processVideoWithFFmpeg(
         '-preset',
         x264Preset,
         '-x264-params',
-        'aq-mode=2:aq-strength=0.9:deblock=-1,-1:scenecut=40',
+        isProPreset
+          ? 'aq-mode=3:aq-strength=1.0:deblock=-1,-1:scenecut=40'
+          : 'aq-mode=2:aq-strength=0.9:deblock=-1,-1:scenecut=40',
         '-pix_fmt',
         'yuv420p',
         '-video_track_timescale',
@@ -575,8 +586,8 @@ export async function processVideoWithFFmpeg(
       }
 
       if (isProPreset) {
-        // WA Pro Crisp / Original Safe exact spec: CRF 21 with 5500k maxrate and 2x bufsize (11000k)
-        args.push('-crf', '21', '-maxrate', '5500k', '-bufsize', '11000k');
+        // Zoom-resilient WA HD spec: CRF 20 with 6000k maxrate and 2x bufsize (12000k)
+        args.push('-crf', '20', '-maxrate', '6000k', '-bufsize', '12000k');
       } else if (settings.rateControl === 'target-size') {
         const targetKbps = computeBitrateForTargetSizeKbps(
           settings.targetSizeMb,
@@ -702,9 +713,11 @@ export async function processVideoWithFFmpeg(
 
     const isHevcFallback = !isProPreset && settings.codec === 'h265';
     const codecUsed = isProPreset
-      ? settings.lookPreset === 'pro-crisp'
-        ? 'H.264 High (FFmpeg libx264 · Pro Crisp)'
-        : 'H.264 High (FFmpeg libx264 · Original Safe)'
+      ? settings.lookPreset === 'cinematic'
+        ? 'H.264 High (FFmpeg libx264 · Cinematic Auto)'
+        : settings.lookPreset === 'pro-crisp'
+          ? 'H.264 High (FFmpeg libx264 · Pro Crisp)'
+          : 'H.264 High (FFmpeg libx264 · Original Safe)'
       : isHevcFallback
         ? 'H.264 (AVC · Auto-Fallback dari H.265)'
         : 'H.264 (AVC · FFmpeg libx264)';

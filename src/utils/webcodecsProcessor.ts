@@ -569,6 +569,7 @@ async function runSingleWebCodecsAttempt(
 
     const isProPreset =
       settings.lookPreset === 'pro-crisp' ||
+      settings.lookPreset === 'cinematic' ||
       settings.lookPreset === 'original-safe' ||
       settings.forceVerticalCanvas === true;
 
@@ -582,10 +583,10 @@ async function runSingleWebCodecsAttempt(
       throw new Error('CANCELLED_BY_USER');
     }
 
-    // For Pro Crisp: run WebGL2 symmetric-padded Pro Camera Look shader.
+    // For Pro Crisp / Cinematic Auto: run WebGL2 symmetric-padded restoration & grade shader.
     // For Original Safe: skip shader and use hardware `transform: {fit: 'contain'}`.
     const shouldUseGpuShader = isProPreset
-      ? settings.lookPreset === 'pro-crisp'
+      ? settings.lookPreset === 'pro-crisp' || settings.lookPreset === 'cinematic'
       : settings.enhanceLevel !== 'off' || targetDims.upscaled;
     if (shouldUseGpuShader) {
       enhancer = createGpuFrameEnhancer(
@@ -593,13 +594,17 @@ async function runSingleWebCodecsAttempt(
         targetDims.height,
         settings.enhanceLevel,
         isProPreset
-          ? {fitContain: true, proCrisp: settings.lookPreset === 'pro-crisp'}
+          ? {
+              fitContain: true,
+              proCrisp: settings.lookPreset === 'pro-crisp',
+              cinematic: settings.lookPreset === 'cinematic',
+            }
           : undefined,
       );
     }
 
     const targetBitrateBps = isProPreset
-      ? 5_000_000
+      ? 5_800_000
       : resolveVideoBitrateBps(
           settings,
           sourceMeta.durationSec,
@@ -962,9 +967,11 @@ async function runSingleWebCodecsAttempt(
     callbacks.onProgress(100);
 
     const filterTag = isProPreset
-      ? settings.lookPreset === 'pro-crisp'
-        ? ' · Pro Crisp GPU'
-        : ' · Original Safe'
+      ? settings.lookPreset === 'cinematic'
+        ? ' · Cinematic Auto GPU'
+        : settings.lookPreset === 'pro-crisp'
+          ? ' · Pro Crisp GPU'
+          : ' · Original Safe'
       : enhancer
         ? settings.enhanceLevel === 'strong'
           ? ' + Restorasi GPU'
@@ -1047,6 +1054,7 @@ export async function processVideoWithWebCodecs(
 
   const isProPreset =
     settings.lookPreset === 'pro-crisp' ||
+    settings.lookPreset === 'cinematic' ||
     settings.lookPreset === 'original-safe' ||
     settings.forceVerticalCanvas === true;
 

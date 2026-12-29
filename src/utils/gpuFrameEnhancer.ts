@@ -24,6 +24,8 @@ uniform float u_deblock;
 uniform float u_sharpen;
 uniform float u_contrast;
 uniform float u_saturation;
+uniform float u_cinematic;
+uniform float u_vignette;
 in vec2 v_uv;
 out vec4 outColor;
 
@@ -47,21 +49,29 @@ void main() {
   vec3 base = c;
   if (u_deblock > 0.001) {
     float lc = luma(c);
-    float thresh = 0.028;
-    float wn = exp(-pow((luma(n) - lc) / thresh, 2.0));
-    float ws = exp(-pow((luma(s) - lc) / thresh, 2.0));
-    float ww = exp(-pow((luma(w) - lc) / thresh, 2.0));
-    float we = exp(-pow((luma(e) - lc) / thresh, 2.0));
-    float wnw = 0.7 * exp(-pow((luma(nw) - lc) / thresh, 2.0));
-    float wne = 0.7 * exp(-pow((luma(ne) - lc) / thresh, 2.0));
-    float wsw = 0.7 * exp(-pow((luma(sw) - lc) / thresh, 2.0));
-    float wse = 0.7 * exp(-pow((luma(se) - lc) / thresh, 2.0));
+    float thresh = 0.03;
+    float dn = (luma(n) - lc) / thresh;
+    float ds = (luma(s) - lc) / thresh;
+    float dw = (luma(w) - lc) / thresh;
+    float de = (luma(e) - lc) / thresh;
+    float dnw = (luma(nw) - lc) / thresh;
+    float dne = (luma(ne) - lc) / thresh;
+    float dsw = (luma(sw) - lc) / thresh;
+    float dse = (luma(se) - lc) / thresh;
+    float wn = exp(-(dn * dn));
+    float ws = exp(-(ds * ds));
+    float ww = exp(-(dw * dw));
+    float we = exp(-(de * de));
+    float wnw = 0.7 * exp(-(dnw * dnw));
+    float wne = 0.7 * exp(-(dne * dne));
+    float wsw = 0.7 * exp(-(dsw * dsw));
+    float wse = 0.7 * exp(-(dse * dse));
     float wSum = 1.0 + wn + ws + ww + we + wnw + wne + wsw + wse;
     vec3 smoothCol = (c + n*wn + s*ws + w*ww + e*we + nw*wnw + ne*wne + sw*wsw + se*wse) / wSum;
     base = mix(c, smoothCol, u_deblock);
   }
 
-  // Step 2: Contrast-Adaptive Sharpening (CAS-style, prevents ringing halos & flat-area noise)
+  // Step 2: Contrast-Adaptive Sharpening (CAS-style, prevents ringing halos when zooming in)
   vec3 mn = min(min(min(n, s), min(w, e)), base);
   vec3 mx = max(max(max(n, s), max(w, e)), base);
   vec3 mn2 = min(mn, min(min(nw, ne), min(sw, se)));
@@ -71,21 +81,49 @@ void main() {
 
   vec3 amp = clamp(min(minCol, 1.0 - maxCol) / max(maxCol, vec3(1e-4)), 0.0, 1.0);
   amp = sqrt(amp);
-  float peak = -1.0 / mix(8.0, 4.6, clamp(u_sharpen, 0.0, 1.0));
+  float peak = -1.0 / mix(8.0, 4.4, clamp(u_sharpen, 0.0, 1.0));
   vec3 weight = amp * peak;
 
   vec3 crossAvg = n + s + w + e;
   vec3 sharpened = (base + crossAvg * weight) / max(1.0 + 4.0 * weight, vec3(1e-4));
-  // Anti-ringing clamp around local neighborhood
-  sharpened = clamp(sharpened, minCol * 0.96, maxCol * 1.04);
+  // Tight anti-ringing clamp so zoom-in shows crisp texture without white halos
+  sharpened = clamp(sharpened, minCol * 0.97, maxCol * 1.03);
 
   vec3 result = mix(base, sharpened, clamp(u_sharpen * 1.15, 0.0, 1.0));
 
-  // Step 3: Subtle S-curve micro-contrast & color clarity
+  // Step 3: Micro-contrast & color clarity
   vec3 centered = result - 0.5;
   result = clamp(0.5 + centered * u_contrast, 0.0, 1.0);
+
+  // Step 4: Optional Automatic Cinematic Grade (filmic S-curve, cool shadow / warm highlight, smart vibrance)
+  if (u_cinematic > 0.5) {
+    float lum = luma(result);
+    // Gentle filmic S-curve for depth without crushing shadows or clipping highlights
+    vec3 sCurve = result * result * (3.0 - 2.0 * result);
+    result = mix(result, sCurve, 0.24);
+    // Soft teal-blue shadow & warm golden highlight split-toning (protects natural midtone skin)
+    float shadowMask = pow(clamp(1.0 - lum, 1e-4, 1.0), 1.6);
+    float highlightMask = pow(clamp(lum, 1e-4, 1.0), 1.5);
+    result += vec3(-0.022, -0.004, 0.032) * shadowMask;
+    result += vec3(0.030, 0.012, -0.024) * highlightMask;
+    // Smart vibrance (lifts muted colors while protecting saturated skin/reds)
+    float maxC = max(result.r, max(result.g, result.b));
+    float minC = min(result.r, min(result.g, result.b));
+    float sat = maxC - minC;
+    float vibranceAmt = (1.0 - sat) * 0.14;
+    float lumAfter = luma(result);
+    result = clamp(mix(vec3(lumAfter), result, 1.0 + vibranceAmt), 0.0, 1.0);
+  }
+
   float grey = luma(result);
   result = clamp(mix(vec3(grey), result, u_saturation), 0.0, 1.0);
+
+  // Step 5: Subtle optical vignette scoped inside the video viewport (never affects black padding)
+  if (u_vignette > 0.001) {
+    vec2 dist = (v_uv - 0.5) * vec2(1.0, 1.0);
+    float vig = 1.0 - smoothstep(0.42, 0.85, length(dist));
+    result *= mix(1.0 - u_vignette, 1.0, vig);
+  }
 
   outColor = vec4(result, 1.0);
 }
@@ -118,6 +156,7 @@ function compileShader(
 export interface GpuFrameEnhancerOptions {
   fitContain?: boolean;
   proCrisp?: boolean;
+  cinematic?: boolean;
 }
 
 export function createGpuFrameEnhancer(
@@ -152,8 +191,10 @@ export function createGpuFrameEnhancer(
         ctx2d.filter = 'none';
         ctx2d.fillStyle = '#000000';
         ctx2d.fillRect(0, 0, targetWidth, targetHeight);
-        if (options.proCrisp) {
-          ctx2d.filter = 'contrast(1.03) saturate(1.04)';
+        if (options.cinematic) {
+          ctx2d.filter = 'contrast(1.07) saturate(1.10) sepia(0.06)';
+        } else if (options.proCrisp) {
+          ctx2d.filter = 'contrast(1.04) saturate(1.04)';
         } else if (enhanceLevel === 'strong') {
           ctx2d.filter = 'contrast(1.07) saturate(1.06)';
         } else if (enhanceLevel === 'balanced') {
@@ -234,20 +275,26 @@ export function createGpuFrameEnhancer(
     const uSharpenLoc = gl.getUniformLocation(program, 'u_sharpen');
     const uContrastLoc = gl.getUniformLocation(program, 'u_contrast');
     const uSaturationLoc = gl.getUniformLocation(program, 'u_saturation');
+    const uCinematicLoc = gl.getUniformLocation(program, 'u_cinematic');
+    const uVignetteLoc = gl.getUniformLocation(program, 'u_vignette');
 
-    const params = options.proCrisp
-      ? {deblock: 0.14, sharpen: 0.42, contrast: 1.03, saturation: 1.04}
-      : enhanceLevel === 'strong'
-        ? {deblock: 0.08, sharpen: 0.78, contrast: 1.02, saturation: 1.015}
-        : enhanceLevel === 'balanced'
-          ? {deblock: 0.0, sharpen: 0.52, contrast: 1.0, saturation: 1.0}
-          : {deblock: 0.0, sharpen: 0.0, contrast: 1.0, saturation: 1.0};
+    const params = options.cinematic
+      ? {deblock: 0.22, sharpen: 0.50, contrast: 1.04, saturation: 1.05, cinematic: 1.0, vignette: 0.11}
+      : options.proCrisp
+        ? {deblock: 0.18, sharpen: 0.48, contrast: 1.03, saturation: 1.04, cinematic: 0.0, vignette: 0.0}
+        : enhanceLevel === 'strong'
+          ? {deblock: 0.08, sharpen: 0.78, contrast: 1.02, saturation: 1.015, cinematic: 0.0, vignette: 0.0}
+          : enhanceLevel === 'balanced'
+            ? {deblock: 0.0, sharpen: 0.52, contrast: 1.0, saturation: 1.0, cinematic: 0.0, vignette: 0.0}
+            : {deblock: 0.0, sharpen: 0.0, contrast: 1.0, saturation: 1.0, cinematic: 0.0, vignette: 0.0};
 
     gl.uniform1i(uTexLoc, 0);
     gl.uniform1f(uDeblockLoc, params.deblock);
     gl.uniform1f(uSharpenLoc, params.sharpen);
     gl.uniform1f(uContrastLoc, params.contrast);
     gl.uniform1f(uSaturationLoc, params.saturation);
+    gl.uniform1f(uCinematicLoc, params.cinematic);
+    gl.uniform1f(uVignetteLoc, params.vignette);
 
     let forceStagingCanvas =
       typeof navigator !== 'undefined' &&

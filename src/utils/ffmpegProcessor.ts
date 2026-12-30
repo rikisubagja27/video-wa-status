@@ -442,10 +442,20 @@ export async function processVideoWithFFmpeg(
       settings.lookPreset === 'cinematic' ||
       settings.lookPreset === 'original-safe' ||
       settings.forceVerticalCanvas === true;
+    const useVerticalCanvas = isProPreset && settings.forceVerticalCanvas !== false;
 
-    const outputDims = isProPreset
+    const nativeProDims = computeTargetDimensions(
+      sourceMeta.width,
+      sourceMeta.height,
+      '1080p',
+      sourceMeta.durationSec,
+    );
+
+    const outputDims = useVerticalCanvas
       ? {width: 1080, height: 1920, resized: true, downscaled: false, upscaled: false}
-      : targetDims;
+      : isProPreset
+        ? nativeProDims
+        : targetDims;
 
     const effectiveFps = isProPreset
       ? 30
@@ -489,23 +499,31 @@ export async function processVideoWithFFmpeg(
       //    *before* symmetric padding so black padding bars remain pure #000000 without gamma lift
       // 3) Pad symmetrically to exact 1080x1920 (9:16) with SAR 1:1
       if (isProPreset) {
-        filters.push(
-          'scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int',
-        );
-        if (settings.lookPreset === 'cinematic') {
-          filters.push('hqdn3d=1.4:1.0:3.2:2.4');
-          filters.push('unsharp=5:5:0.42:3:3:0.0');
+        if (useVerticalCanvas) {
           filters.push(
-            'colorbalance=rs=-0.03:gs=-0.01:bs=0.04:rm=0.01:gm=0.00:bm=-0.01:rh=0.04:gh=0.015:bh=-0.03',
+            'scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int',
           );
-          filters.push('eq=contrast=1.06:brightness=-0.01:saturation=1.09:gamma=0.99');
-          filters.push('vignette=angle=PI/6:eval=init');
-        } else if (settings.lookPreset === 'pro-crisp') {
-          filters.push('hqdn3d=1.3:1.0:3.0:2.2');
-          filters.push('unsharp=3:3:0.40:3:3:0.0');
-          filters.push('eq=contrast=1.03:saturation=1.04:gamma=1.01');
+        } else if (nativeProDims.resized) {
+          filters.push(
+            `scale=${nativeProDims.width}:${nativeProDims.height}:flags=lanczos+accurate_rnd+full_chroma_int`,
+          );
         }
-        filters.push('pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black');
+        if (settings.lookPreset === 'cinematic') {
+          filters.push('hqdn3d=0.8:0.5:0.0:0.0');
+          filters.push('unsharp=3:3:0.62:3:3:0.0');
+          filters.push(
+            'colorbalance=rs=-0.025:gs=-0.005:bs=0.035:rm=0.008:gm=0.0:bm=-0.008:rh=0.035:gh=0.012:bh=-0.025',
+          );
+          filters.push('eq=contrast=1.06:saturation=1.08:gamma=1.0');
+          filters.push('vignette=angle=PI/6.5:eval=init');
+        } else if (settings.lookPreset === 'pro-crisp') {
+          filters.push('hqdn3d=0.6:0.4:0.0:0.0');
+          filters.push('unsharp=3:3:0.55:3:3:0.0');
+          filters.push('eq=contrast=1.04:saturation=1.04:gamma=1.0');
+        }
+        if (useVerticalCanvas) {
+          filters.push('pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black');
+        }
         filters.push('setsar=1');
       } else {
         if (targetDims.resized) {
@@ -565,7 +583,7 @@ export async function processVideoWithFFmpeg(
         x264Preset,
         '-x264-params',
         isProPreset
-          ? 'aq-mode=3:aq-strength=1.0:deblock=-1,-1:scenecut=40'
+          ? 'aq-mode=3:aq-strength=1.0:deblock=-2,-2:psy-rd=1.0:0.15:scenecut=40'
           : 'aq-mode=2:aq-strength=0.9:deblock=-1,-1:scenecut=40',
         '-pix_fmt',
         'yuv420p',
@@ -586,8 +604,8 @@ export async function processVideoWithFFmpeg(
       }
 
       if (isProPreset) {
-        // Zoom-resilient WA HD spec: CRF 20 with 6000k maxrate and 2x bufsize (12000k)
-        args.push('-crf', '20', '-maxrate', '6000k', '-bufsize', '12000k');
+        // Sharp zoom-resilient WA HD spec: CRF 18 with 7500k maxrate and 2x bufsize (15000k)
+        args.push('-crf', '18', '-maxrate', '7500k', '-bufsize', '15000k');
       } else if (settings.rateControl === 'target-size') {
         const targetKbps = computeBitrateForTargetSizeKbps(
           settings.targetSizeMb,
@@ -811,7 +829,9 @@ export async function processVideoWithFFmpeg(
       audioSampleRate: parsedAudioSr,
       isFastStart: null, // populated by attachOutputAudit
       checks: {
-        resolutionOk: isProPreset ? parsedW === 1080 && parsedH === 1920 : parsedW > 0 && parsedH > 0,
+        resolutionOk: useVerticalCanvas
+          ? parsedW === 1080 && parsedH === 1920
+          : parsedW > 0 && parsedH > 0,
         codecOk: /h264/i.test(vLine || 'h264') && /high/i.test(parsedProfile),
         pixelFormatOk: parsedPixFmt === 'yuv420p',
         fpsOk: isProPreset ? Math.abs(parsedFps - 30) <= 0.2 : parsedFps >= 20,

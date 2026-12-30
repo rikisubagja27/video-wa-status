@@ -572,6 +572,7 @@ async function runSingleWebCodecsAttempt(
       settings.lookPreset === 'cinematic' ||
       settings.lookPreset === 'original-safe' ||
       settings.forceVerticalCanvas === true;
+    const useVerticalCanvas = isProPreset && settings.forceVerticalCanvas !== false;
 
     const audioTrack = await input.getPrimaryAudioTrack().catch(() => null);
     const sourceAudioCodec = audioTrack ? await audioTrack.getCodec().catch(() => null) : null;
@@ -583,8 +584,8 @@ async function runSingleWebCodecsAttempt(
       throw new Error('CANCELLED_BY_USER');
     }
 
-    // For Pro Crisp / Cinematic Auto: run WebGL2 symmetric-padded restoration & grade shader.
-    // For Original Safe: skip shader and use hardware `transform: {fit: 'contain'}`.
+    // For Pro Crisp / Cinematic Auto: run WebGL2 restoration & grade shader.
+    // For Original Safe: skip shader and use hardware `transform: {fit: 'contain'}` when vertical.
     const shouldUseGpuShader = isProPreset
       ? settings.lookPreset === 'pro-crisp' || settings.lookPreset === 'cinematic'
       : settings.enhanceLevel !== 'off' || targetDims.upscaled;
@@ -595,7 +596,7 @@ async function runSingleWebCodecsAttempt(
         settings.enhanceLevel,
         isProPreset
           ? {
-              fitContain: true,
+              fitContain: useVerticalCanvas,
               proCrisp: settings.lookPreset === 'pro-crisp',
               cinematic: settings.lookPreset === 'cinematic',
             }
@@ -604,7 +605,7 @@ async function runSingleWebCodecsAttempt(
     }
 
     const targetBitrateBps = isProPreset
-      ? 5_800_000
+      ? 7_500_000
       : resolveVideoBitrateBps(
           settings,
           sourceMeta.durationSec,
@@ -1006,7 +1007,7 @@ async function runSingleWebCodecsAttempt(
         audioSampleRate: audioTrack ? 48000 : null,
         isFastStart: null,
         checks: {
-          resolutionOk: isProPreset
+          resolutionOk: useVerticalCanvas
             ? targetDims.width === 1080 && targetDims.height === 1920
             : targetDims.width > 0 && targetDims.height > 0,
           codecOk: targetCodec === 'avc',
@@ -1057,13 +1058,14 @@ export async function processVideoWithWebCodecs(
     settings.lookPreset === 'cinematic' ||
     settings.lookPreset === 'original-safe' ||
     settings.forceVerticalCanvas === true;
+  const useVerticalCanvas = isProPreset && settings.forceVerticalCanvas !== false;
 
-  const targetDims = isProPreset
+  const targetDims = useVerticalCanvas
     ? {width: 1080, height: 1920, resized: true, downscaled: false, upscaled: false}
     : computeTargetDimensions(
         sourceMeta.width,
         sourceMeta.height,
-        settings.quality,
+        isProPreset ? '1080p' : settings.quality,
         sourceMeta.durationSec,
       );
 

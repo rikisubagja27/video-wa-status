@@ -91,6 +91,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [platform, setPlatform] = useState<TargetPlatform>('whatsapp');
   const [lookPreset, setLookPreset] = useState<LookPreset>('pro-crisp');
+  const [forceVerticalCanvas, setForceVerticalCanvas] = useState(true);
   const [engineMode, setEngineMode] = useState<'fast' | 'ffmpeg'>('fast');
   const [stripMetadata, setStripMetadata] = useState(true);
   const [jobStatus, setJobStatus] = useState<JobStatus>('idle');
@@ -183,7 +184,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             mode: 'optimize',
             targetPlatform: platform,
             lookPreset,
-            forceVerticalCanvas: true,
+            forceVerticalCanvas,
             engineMode,
             stripMetadata,
             quality: '1080p',
@@ -379,7 +380,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto text-left text-xs">
             <div className="rounded-xl bg-[#131B22] border border-white/10 p-3.5">
               <p className="font-semibold text-emerald-300">1. WA Pro Crisp (Default)</p>
-              <p className="mt-1 text-slate-400">1080×1920 (9:16), 30 fps CFR, H.264 High, yuv420p, CRF 21 maxrate 5500k.</p>
+              <p className="mt-1 text-slate-400">1080×1920 (atau rasio asli penuh), 30 fps CFR, H.264 High, yuv420p, CRF 18 maxrate 7500k.</p>
             </div>
             <div className="rounded-xl bg-[#131B22] border border-white/10 p-3.5">
               <p className="font-semibold text-emerald-300">2. Pro Camera Look</p>
@@ -617,12 +618,57 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         )}
                       </p>
                       <p className="mt-1 text-[11px] text-slate-300 leading-snug">
-                        Tanpa filter warna/sharpen; tetap <span className="font-mono">1080×1920 · 30 fps</span>.
+                        Tanpa filter warna/sharpen; tetap <span className="font-mono">{forceVerticalCanvas ? '1080×1920' : 'rasio asli'} · 30 fps</span>.
                       </p>
                     </button>
                   </div>
+                  {/* Canvas Ratio Selector (prevents landscape/square resolution loss) */}
+                  <div className="pt-1 space-y-1.5">
+                    <p className="text-xs font-semibold text-white">
+                      Rasio Output Kanvas
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => setForceVerticalCanvas(false)}
+                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-left text-xs transition cursor-pointer ${
+                          !forceVerticalCanvas
+                            ? 'border-emerald-500 bg-emerald-500/10 text-emerald-200'
+                            : 'border-white/10 bg-[#101820] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <span className="font-bold text-white block">Asli Penuh (Anti-Buram)</span>
+                        <span className="text-[11px] opacity-80">Pertahankan piksel penuh tanpa bar hitam</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => setForceVerticalCanvas(true)}
+                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-left text-xs transition cursor-pointer ${
+                          forceVerticalCanvas
+                            ? 'border-emerald-500 bg-emerald-500/10 text-emerald-200'
+                            : 'border-white/10 bg-[#101820] text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        <span className="font-bold text-white block">9:16 Vertikal (1080×1920)</span>
+                        <span className="text-[11px] opacity-80">Padding simetris untuk Status WA penuh</span>
+                      </button>
+                    </div>
+                    {forceVerticalCanvas && metadata.width > metadata.height * 0.8 && (
+                      <p className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-[11px] text-amber-200 leading-snug">
+                        Video ini ({metadata.width}×{metadata.height}) bukan 9:16. Memaksa kanvas vertikal akan menyusutkan area gambar menjadi{' '}
+                        <span className="font-mono font-semibold">
+                          {Math.round(Math.min(1080 / metadata.width, 1920 / metadata.height) * metadata.width)}×
+                          {Math.round(Math.min(1080 / metadata.width, 1920 / metadata.height) * metadata.height)}
+                        </span>{' '}
+                        (terlihat lebih buram saat di-zoom). Pilih <strong>Asli Penuh (Anti-Buram)</strong> agar tetap tajam.
+                      </p>
+                    )}
+                  </div>
+
                   <p className="text-[11px] font-mono text-slate-400 leading-relaxed bg-[#101820] border border-white/10 rounded-lg px-3 py-2">
-                    Output: 1080×1920 (9:16) · 30 fps CFR · H.264 High · yuv420p · ~5.8 Mbps / CRF 20 (maxrate 6000k · aq-mode 3) · AAC-LC 128k / 48 kHz · +faststart
+                    Output: {forceVerticalCanvas ? '1080×1920 (9:16)' : `Rasio asli (maks 1080p)`} · 30 fps CFR · H.264 High · yuv420p · ~7.5 Mbps / CRF 18 (maxrate 7500k · deblock -2,-2 · psy-rd) · AAC-LC 128k / 48 kHz · +faststart
                   </p>
 
                   {/* Engine / Speed Selector */}
@@ -642,7 +688,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         }`}
                       >
                         <span className="font-bold text-white block">Cepat (Hardware WebCodecs)</span>
-                        <span className="text-[11px] opacity-80">5–10× lebih cepat di Safari/iPhone/Android</span>
+                        <span className="text-[11px] opacity-80">5–10× lebih cepat · ~7.5 Mbps + CAS WebGL2</span>
                       </button>
                       <button
                         type="button"
@@ -654,8 +700,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                             : 'border-white/10 bg-[#101820] text-slate-300 hover:border-white/25'
                         }`}
                       >
-                        <span className="font-bold text-white block">FFmpeg WASM (veryfast)</span>
-                        <span className="text-[11px] opacity-80">Filter libx264 hqdn3d + unsharp + eq</span>
+                        <span className="font-bold text-white block">Paling Tajam (FFmpeg libx264)</span>
+                        <span className="text-[11px] opacity-80">CRF 18 · psy-rd · unsharp 3×3 anti-halo</span>
                       </button>
                     </div>
                   </div>

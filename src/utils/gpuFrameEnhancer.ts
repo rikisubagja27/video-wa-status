@@ -49,7 +49,7 @@ void main() {
   vec3 base = c;
   if (u_deblock > 0.001) {
     float lc = luma(c);
-    float thresh = 0.03;
+    float thresh = 0.018;
     float dn = (luma(n) - lc) / thresh;
     float ds = (luma(s) - lc) / thresh;
     float dw = (luma(w) - lc) / thresh;
@@ -81,15 +81,15 @@ void main() {
 
   vec3 amp = clamp(min(minCol, 1.0 - maxCol) / max(maxCol, vec3(1e-4)), 0.0, 1.0);
   amp = sqrt(amp);
-  float peak = -1.0 / mix(8.0, 4.4, clamp(u_sharpen, 0.0, 1.0));
+  float peak = -1.0 / mix(8.0, 2.2, clamp(u_sharpen, 0.0, 1.0));
   vec3 weight = amp * peak;
 
   vec3 crossAvg = n + s + w + e;
   vec3 sharpened = (base + crossAvg * weight) / max(1.0 + 4.0 * weight, vec3(1e-4));
-  // Tight anti-ringing clamp so zoom-in shows crisp texture without white halos
-  sharpened = clamp(sharpened, minCol * 0.97, maxCol * 1.03);
+  // Anti-ringing clamp so zoom-in stays crisp without thick white halos
+  sharpened = clamp(sharpened, minCol * 0.94, maxCol * 1.06);
 
-  vec3 result = mix(base, sharpened, clamp(u_sharpen * 1.15, 0.0, 1.0));
+  vec3 result = mix(base, sharpened, clamp(u_sharpen, 0.0, 1.0));
 
   // Step 3: Micro-contrast & color clarity
   vec3 centered = result - 0.5;
@@ -192,13 +192,13 @@ export function createGpuFrameEnhancer(
         ctx2d.fillStyle = '#000000';
         ctx2d.fillRect(0, 0, targetWidth, targetHeight);
         if (options.cinematic) {
-          ctx2d.filter = 'contrast(1.07) saturate(1.10) sepia(0.06)';
+          ctx2d.filter = 'contrast(1.08) saturate(1.10) sepia(0.05)';
         } else if (options.proCrisp) {
-          ctx2d.filter = 'contrast(1.04) saturate(1.04)';
+          ctx2d.filter = 'contrast(1.06) saturate(1.04)';
         } else if (enhanceLevel === 'strong') {
-          ctx2d.filter = 'contrast(1.07) saturate(1.06)';
+          ctx2d.filter = 'contrast(1.08) saturate(1.06)';
         } else if (enhanceLevel === 'balanced') {
-          ctx2d.filter = 'contrast(1.03) saturate(1.03)';
+          ctx2d.filter = 'contrast(1.04) saturate(1.03)';
         }
         if (options.fitContain) {
           const srcW = Math.max(1, sample.displayWidth);
@@ -279,13 +279,13 @@ export function createGpuFrameEnhancer(
     const uVignetteLoc = gl.getUniformLocation(program, 'u_vignette');
 
     const params = options.cinematic
-      ? {deblock: 0.22, sharpen: 0.50, contrast: 1.04, saturation: 1.05, cinematic: 1.0, vignette: 0.11}
+      ? {deblock: 0.08, sharpen: 0.76, contrast: 1.06, saturation: 1.07, cinematic: 1.0, vignette: 0.09}
       : options.proCrisp
-        ? {deblock: 0.18, sharpen: 0.48, contrast: 1.03, saturation: 1.04, cinematic: 0.0, vignette: 0.0}
+        ? {deblock: 0.06, sharpen: 0.72, contrast: 1.04, saturation: 1.04, cinematic: 0.0, vignette: 0.0}
         : enhanceLevel === 'strong'
-          ? {deblock: 0.08, sharpen: 0.78, contrast: 1.02, saturation: 1.015, cinematic: 0.0, vignette: 0.0}
+          ? {deblock: 0.05, sharpen: 0.80, contrast: 1.03, saturation: 1.02, cinematic: 0.0, vignette: 0.0}
           : enhanceLevel === 'balanced'
-            ? {deblock: 0.0, sharpen: 0.52, contrast: 1.0, saturation: 1.0, cinematic: 0.0, vignette: 0.0}
+            ? {deblock: 0.0, sharpen: 0.58, contrast: 1.01, saturation: 1.01, cinematic: 0.0, vignette: 0.0}
             : {deblock: 0.0, sharpen: 0.0, contrast: 1.0, saturation: 1.0, cinematic: 0.0, vignette: 0.0};
 
     gl.uniform1i(uTexLoc, 0);
@@ -314,13 +314,15 @@ export function createGpuFrameEnhancer(
         gl.uniform2f(uTexelLoc, 1.0 / srcW, 1.0 / srcH);
 
         // Preserve exact aspect ratio with pure black symmetric padding when fitContain is enabled
+        let vpW = targetWidth;
+        let vpH = targetHeight;
         if (options.fitContain) {
           gl.viewport(0, 0, targetWidth, targetHeight);
           gl.clearColor(0, 0, 0, 1);
           gl.clear(gl.COLOR_BUFFER_BIT);
           const scale = Math.min(targetWidth / srcW, targetHeight / srcH);
-          const vpW = Math.max(2, Math.round(srcW * scale));
-          const vpH = Math.max(2, Math.round(srcH * scale));
+          vpW = Math.max(2, Math.round(srcW * scale));
+          vpH = Math.max(2, Math.round(srcH * scale));
           const vpX = Math.round((targetWidth - vpW) / 2);
           const vpY = Math.round((targetHeight - vpH) / 2);
           gl.viewport(vpX, vpY, vpW, vpH);
@@ -339,11 +341,17 @@ export function createGpuFrameEnhancer(
           if (!stagingCanvas) {
             stagingCanvas = document.createElement('canvas');
             stagingCtx = stagingCanvas.getContext('2d', {alpha: false});
+            if (stagingCtx) {
+              stagingCtx.imageSmoothingEnabled = true;
+              stagingCtx.imageSmoothingQuality = 'high';
+            }
           }
           if (stagingCanvas && stagingCtx) {
             if (stagingCanvas.width !== srcW || stagingCanvas.height !== srcH) {
               stagingCanvas.width = srcW;
               stagingCanvas.height = srcH;
+              stagingCtx.imageSmoothingEnabled = true;
+              stagingCtx.imageSmoothingQuality = 'high';
             }
             sample.draw(stagingCtx, 0, 0, srcW, srcH);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, stagingCanvas);
@@ -362,6 +370,18 @@ export function createGpuFrameEnhancer(
           } finally {
             frame.close();
           }
+        }
+
+        // Use trilinear mipmap filtering when downscaling (e.g. 4K -> 1080p or landscape -> 9:16)
+        // so edges stay crisp without aliasing or single-tap bilinear blur
+        const isDownscaling = srcW > vpW * 1.15 || srcH > vpH * 1.15;
+        if (isDownscaling) {
+          gl.generateMipmap(gl.TEXTURE_2D);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          gl.uniform2f(uTexelLoc, 1.0 / vpW, 1.0 / vpH);
+        } else {
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.uniform2f(uTexelLoc, 1.0 / srcW, 1.0 / srcH);
         }
 
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
